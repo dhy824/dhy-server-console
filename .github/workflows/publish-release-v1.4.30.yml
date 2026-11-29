@@ -9,6 +9,7 @@ on:
       - dist/release-notes-1.4.30.md
       - dist/verification-1.4.30.json
       - .github/workflows/publish-release-v1.4.30.yml
+      - source-export.json
 
   workflow_dispatch:
     inputs:
