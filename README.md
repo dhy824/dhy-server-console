@@ -1,8 +1,8 @@
-# Android 1.4.30 更新回执修复（待发布）
+# Android 1.4.30 更新回执修复（已发布）
 
 版本 `1.4.30` / `versionCode 45` 延续 1.4.29 的三端共用 SSH 私钥，并让手机项目更新页明确显示 `operation_failed_check_receipt_and_service` 的含义。下载阶段出现服务器回执未确认时，手机会显示具体阶段、异常原因和任务编号，保留原任务查询与新升级暂停门禁。
 
-本批使用原签名构建，需通过 Release、Lint、JVM、Public 默认值和签名连续性检查后发布 GitHub。真机交互仍需单独验收。旧版 1.4.29 保留，回退使用原签名和更高 `versionCode` 的恢复包，不清除应用数据。
+本批使用原签名构建，已通过 Release、Lint、JVM、Public 默认值、签名连续性和公开源码校验，并由 GitHub Actions `46230038612` 正式发布为 [GitHub Release v1.4.30](https://github.com/dhy824/dhy-server-console/releases/tag/v1.4.30)。APK SHA-256 为 `9719a0cb556a786fc84ac5cb176f9eb6c2b8ab6b72537afff475ab7d7322dca7`。真机交互仍需单独验收。旧版 1.4.29 保留，回退使用原签名和更高 `versionCode` 的恢复包，不清除应用数据。
 
 # Android 1.4.29 三端共用手机私钥（历史候选）
 

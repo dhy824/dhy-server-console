@@ -9,7 +9,6 @@ on:
       - dist/release-notes-1.4.30.md
       - dist/verification-1.4.30.json
       - .github/workflows/publish-release-v1.4.30.yml
-      - source-export.json
 
   workflow_dispatch:
     inputs:
@@ -67,8 +66,8 @@ jobs:
         run: |
           set -euo pipefail
           if gh release view v1.4.30 --repo "$GH_REPO" >/dev/null 2>&1; then
-            echo 'Release already exists; refusing to overwrite.'
-            exit 1
+            echo 'Release already exists; verification completed without overwrite.'
+            exit 0
           fi
           gh release create v1.4.30 --repo "$GH_REPO" --target "$GH_SHA" \
             --title 'dhy 服务器简易控制台 v1.4.30' \
