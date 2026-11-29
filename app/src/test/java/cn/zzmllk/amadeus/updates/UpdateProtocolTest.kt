@@ -110,4 +110,15 @@ class UpdateProtocolTest {
         reply.put("downloaded_bytes", "invalid")
         assertFalse(UpdateProtocol.describe(reply).contains("MiB"))
     }
+
+    @Test fun genericServerFailureExplainsReceiptUncertaintyAndKeepsDownloadStage() {
+        val reply = JSONObject().put("request_id", "a".repeat(32)).put("status", "refused")
+            .put("reason", "operation_failed_check_receipt_and_service")
+            .put("phase", "download").put("production_change_started", false)
+        val message = UpdateProtocol.describe(reply)
+        assertTrue(message.contains("执行失败：服务器回执未确认"))
+        assertTrue(message.contains("未分类异常"))
+        assertTrue(message.contains("下载官方发行包"))
+        assertTrue(UpdateProtocol.resolved(reply, reply.getString("request_id")))
+    }
 }

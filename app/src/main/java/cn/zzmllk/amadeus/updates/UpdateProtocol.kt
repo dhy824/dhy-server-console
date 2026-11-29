@@ -109,9 +109,10 @@ object UpdateProtocol {
             "succeeded" -> "升级成功"
             "rolled_back" -> "升级失败，已回退"
             "needs_attention" -> "需要维护检查，请勿重复提交"
-            "refused" -> when (reply.opt("production_change_started")) {
-                false -> "更新已停止，服务器程序未改动"
-                true -> "回执状态不一致，请维护端核对原任务"
+            "refused" -> when {
+                reply.optString("reason") == "operation_failed_check_receipt_and_service" -> "执行失败：服务器回执未确认"
+                reply.opt("production_change_started") == false -> "更新已停止，服务器程序未改动"
+                reply.opt("production_change_started") == true -> "回执状态不一致，请维护端核对原任务"
                 else -> "未执行：条件不满足"
             }
             "not_found" -> "服务器未找到任务。请继续用原编号查询；不要重复升级。"
@@ -126,6 +127,7 @@ object UpdateProtocol {
             "plan_or_baseline_changed", "baseline_changed" -> "目标版本或服务器状态已变化，请重新准备。"
             "official_asset_digest_required" -> "发行包缺少官方 SHA-256，需要人工核验。"
             "dependency_change_requires_manual_review" -> "涉及额外依赖变化，需要单独审阅。"
+            "operation_failed_check_receipt_and_service" -> "服务器执行过程中出现未分类异常，当前回执不能确认服务是否已修改，请按任务编号复核服务状态。"
             "download_deadline_exceeded" -> "官方包下载超过等待时限。核对网络后重新准备计划。"
             "download_connection_timeout" -> "官方包下载连接超时。核对服务器网络后重试。"
             "official_download_network_error" -> "官方包下载网络失败。核对服务器网络与本机代理。"
