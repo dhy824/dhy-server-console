@@ -9,10 +9,10 @@
   "publicDefaultsVerified": true,
   "signatureVerified": true,
   "signerContinuityVerified": true,
-  "signerContinuityReferenceVersion": "1.4.30",
+  "signerContinuityReferenceVersion": "1.2.3",
   "releaseBuildVerified": true,
   "lintReleaseVerified": true,
   "lintErrors": 0,
-  "jvmTestsPassed": 47,
+  "jvmTestsPassed": 48,
   "phoneRealDeviceVerified": false
 }

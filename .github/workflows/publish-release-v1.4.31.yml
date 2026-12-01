@@ -8,7 +8,8 @@ on:
       - dist/SHA256SUMS-1.4.31.txt
       - dist/release-notes-1.4.31.md
       - dist/verification-1.4.31.json
-      - .github/workflows/publish-release-v1.4.31.yml`r`n      - source-export.json
+      - .github/workflows/publish-release-v1.4.31.yml
+      - source-export.json
 
   workflow_dispatch:
     inputs:
