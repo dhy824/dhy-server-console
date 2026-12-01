@@ -1,0 +1,18 @@
+{
+  "version": "1.4.31",
+  "versionCode": 46,
+  "package": "cn.zzmllk.amadeus",
+  "minSdk": 26,
+  "apk": "dhy-server-console-1.4.31.apk",
+  "size": 1569029,
+  "sha256": "c64ebd0cf78fa825573a12cdf922fc3bc5dfaa53d67d43004c357d631999c232",
+  "publicDefaultsVerified": true,
+  "signatureVerified": true,
+  "signerContinuityVerified": true,
+  "signerContinuityReferenceVersion": "1.4.30",
+  "releaseBuildVerified": true,
+  "lintReleaseVerified": true,
+  "lintErrors": 0,
+  "jvmTestsPassed": 47,
+  "phoneRealDeviceVerified": false
+}
