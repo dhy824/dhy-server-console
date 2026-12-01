@@ -1,3 +1,9 @@
+# Android 1.4.31 甲骨文网页隧道（已发布）
+
+甲骨文 CPA 和 SearXNG 的网页探测失败时，应用会尝试把手机本地监听切换到 `127.0.0.1`，再用实际监听地址打开网页。覆盖安装可继续使用现有服务器档案、已确认的主机指纹和共用私钥。手机和电脑各自建立本地转发，可同时使用。
+
+1.4.31（versionCode 46）已通过 Release、Lint、48 项 JVM 测试和原签名检查，GitHub 下载的 APK 与本机构建摘要一致。原手机打开网页仍待验收。回退使用原签名、更高 versionCode 的覆盖包，保留应用数据。[GitHub Release v1.4.31](https://github.com/dhy824/dhy-server-console/releases/tag/v1.4.31)
+
 # Android 1.4.30 更新回执修复（已发布）
 
 版本 `1.4.30` / `versionCode 45` 延续 1.4.29 的三端共用 SSH 私钥，并让手机项目更新页明确显示 `operation_failed_check_receipt_and_service` 的含义。下载阶段出现服务器回执未确认时，手机会显示具体阶段、异常原因和任务编号，保留原任务查询与新升级暂停门禁。
