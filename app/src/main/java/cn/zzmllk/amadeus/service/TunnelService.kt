@@ -196,7 +196,7 @@ class TunnelService : Service() {
                 cpaActive = cpaForwarder?.isOpen == true,
                 cpaLocalPort = cpaForwarder?.localPort,
                 cpaProfileId = cpaProfileId,
-                cpaLocalHost = cpaProfileId?.let(cpaProfileStore::find)?.localHost,
+                cpaLocalHost = cpaForwarder?.localHost ?: cpaProfileId?.let(cpaProfileStore::find)?.localHost,
                 activeServerId = profileId,
                 activeServerName = selected.name,
                 activeServerLocalHost = selected.localHost,
@@ -281,7 +281,7 @@ class TunnelService : Service() {
                 cpaActive = cpaForwarder?.isOpen == true,
                 cpaLocalPort = cpaForwarder?.localPort,
                 cpaProfileId = cpaProfileId,
-                cpaLocalHost = cpaProfileId?.let(cpaProfileStore::find)?.localHost,
+                cpaLocalHost = cpaForwarder?.localHost ?: cpaProfileId?.let(cpaProfileStore::find)?.localHost,
                 activeServerId = profileId,
                 activeServerName = selected.name,
                 activeServerLocalHost = selected.localHost,
@@ -326,7 +326,7 @@ class TunnelService : Service() {
             val reusable = activeProfileConsole == console && cpaProfileId == profile.id && cpaSession?.isConnected == true &&
                 cpaConnectionSignature == signature && cpaForwarder?.isOpen == true &&
                 cpaConsoleResponseOk(cpaForwarder?.localPort?.let {
-                    tunnelHttpStatus(it, console.probePath, CPA_PROBE_TIMEOUT_MS, selected.localHost)
+                    tunnelHttpStatus(it, console.probePath, CPA_PROBE_TIMEOUT_MS, cpaForwarder?.localHost ?: selected.localHost)
                 })
             if (!reusable) {
                 disconnectCpaSession()
@@ -343,9 +343,17 @@ class TunnelService : Service() {
                 phase = "建立本机回环转发"
                 cpaForwarder = LocalSshForwarder(created, "127.0.0.1", console.remotePort, selected.localHost)
             }
-            val localPort = cpaForwarder?.localPort ?: error("本机回环转发未建立。")
+            var localPort = cpaForwarder?.localPort ?: error("本机回环转发未建立。")
+            var localHost = cpaForwarder?.localHost ?: selected.localHost
             phase = "检查${console.title}"
-            val status = waitForProfileConsole(console, localPort, selected.localHost)
+            var status = waitForProfileConsole(console, localPort, localHost)
+            if (!cpaConsoleResponseOk(status) && localHost != "127.0.0.1" && cpaSession?.isConnected == true) {
+                cpaForwarder?.close()
+                cpaForwarder = LocalSshForwarder(cpaSession!!, "127.0.0.1", console.remotePort)
+                localPort = cpaForwarder?.localPort ?: error("本机回环转发未建立。")
+                localHost = cpaForwarder?.localHost ?: "127.0.0.1"
+                status = waitForProfileConsole(console, localPort, localHost)
+            }
             check(cpaConsoleResponseOk(status)) {
                 if (status == null) "SSH 转发已建立，但网页未响应。请检查服务器上的${console.service.displayName}。"
                 else "网页返回 HTTP $status，通道未就绪。"
@@ -357,7 +365,7 @@ class TunnelService : Service() {
                 cpaActive = true,
                 cpaLocalPort = localPort,
                 cpaProfileId = profile.id,
-                cpaLocalHost = selected.localHost,
+                cpaLocalHost = localHost,
                 profileConsole = console,
                 activeServerId = selected.profileId,
                 activeServerName = selected.name,
@@ -379,7 +387,7 @@ class TunnelService : Service() {
                 cpaActive = false,
                 cpaLocalPort = null,
                 cpaProfileId = profileId,
-                cpaLocalHost = selected.localHost,
+                cpaLocalHost = cpaForwarder?.localHost ?: selected.localHost,
                 profileConsole = console,
                 activeServerId = selected.profileId,
                 activeServerName = selected.name,
@@ -483,7 +491,7 @@ class TunnelService : Service() {
                 cpaConnectionSignature == connectionIdentity(cpaTarget.config, cpaTarget.keyRevision) &&
                 cpaForwarder?.isOpen == true && cpaForwarder?.localPort?.let {
                     cpaConsoleResponseOk(
-                        tunnelHttpStatus(it, console.probePath, CPA_PROBE_TIMEOUT_MS, cpaTarget.localHost)
+                        tunnelHttpStatus(it, console.probePath, CPA_PROBE_TIMEOUT_MS, cpaForwarder?.localHost ?: cpaTarget.localHost)
                     )
                 } == true
             if (normalHealthy && cpaHealthy) return
@@ -502,7 +510,7 @@ class TunnelService : Service() {
             zakoLocalPort = zakoForwardPort,
             cpaActive = cpaSession?.isConnected == true && cpaForwarder?.isOpen == true,
             cpaLocalPort = cpaForwarder?.localPort,
-            cpaLocalHost = cpaProfileId?.let { runCatching { activeServerStore.forProfile(it).localHost }.getOrNull() },
+            cpaLocalHost = cpaForwarder?.localHost ?: cpaProfileId?.let { runCatching { activeServerStore.forProfile(it).localHost }.getOrNull() },
             cpaProfileId = cpaProfileId,
             profileConsole = activeProfileConsole,
             activeServerId = sessionServerProfileId,
