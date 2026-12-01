@@ -19,7 +19,7 @@ class LocalSshForwarder(
     private val session: Session,
     private val remoteHost: String,
     private val remotePort: Int,
-    private val localHost: String = "127.0.0.1"
+    val localHost: String = "127.0.0.1"
 ) : AutoCloseable {
     private val threadId = AtomicInteger(0)
     private val workers = Executors.newCachedThreadPool(ThreadFactory { runnable ->
