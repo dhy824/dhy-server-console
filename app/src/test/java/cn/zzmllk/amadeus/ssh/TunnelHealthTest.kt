@@ -4,6 +4,8 @@ import org.junit.Assert.*
 import org.junit.Test
 import java.net.ServerSocket
 import java.net.SocketTimeoutException
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import kotlin.concurrent.thread
 
 class TunnelHealthTest {
@@ -49,6 +51,32 @@ class TunnelHealthTest {
         assertFalse(probe(0))
         assertFalse(probe(503))
         assertFalse(tunnelHttpReady(0))
+    }
+
+    @Test fun probeDrainsAResponseBodyBeforeClosingTheSocket() {
+        val body = ByteArray(128 * 1024) { (it and 0x7f).toByte() }
+        val drained = CountDownLatch(1)
+        ServerSocket(0, 1, java.net.InetAddress.getLoopbackAddress()).use { server ->
+            val worker = thread {
+                server.accept().use { socket ->
+                    val reader = socket.getInputStream().bufferedReader()
+                    while (!reader.readLine().isNullOrEmpty()) { }
+                    socket.getOutputStream().apply {
+                        write("HTTP/1.1 200 OK\r\nContent-Length: ${body.size}\r\nConnection: close\r\n\r\n".toByteArray())
+                        write(body)
+                        flush()
+                    }
+                    drained.countDown()
+                }
+            }
+            try {
+                assertEquals(200, tunnelHttpStatus(server.localPort, "/management.html", 2_000))
+                assertTrue(drained.await(2, TimeUnit.SECONDS))
+            } finally {
+                server.close()
+                worker.join(2_000)
+            }
+        }
     }
 
     @Test fun cpaPluginConsoleRequiresExactHttp200() {

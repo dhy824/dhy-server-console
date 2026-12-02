@@ -32,6 +32,8 @@ class LocalSshForwarder(
     private val listener = ServerSocket(0, 16, InetAddress.getByName("0.0.0.0"))
     @Volatile private var closed = false
     @Volatile var lastErrorType: String? = null
+    @Volatile var lastErrorMessage: String? = null
+    @Volatile var lastErrorStack: String? = null
 
     val localPort: Int get() = listener.localPort
 
@@ -78,11 +80,17 @@ class LocalSshForwarder(
             channel.connect(10_000)
             upstream = workers.submit { copy(clientInput, channelOutput) }
             downstream = workers.submit { copy(channelInput, clientOutput) }
-            while (!closed && !client.isClosed && !channel.isClosed && !upstream.isDone && !downstream.isDone) {
+            // A local HTTP probe can finish reading the status line before the response body
+            // has arrived. Keep the bridge alive until the remote side reaches EOF or the
+            // local socket is closed, so the SSH channel receives a clean half-close instead
+            // of being reset while the server is still writing the page.
+            while (!closed && !client.isClosed && !channel.isClosed && !downstream.isDone) {
                 Thread.sleep(100)
             }
         } catch (error: Exception) {
             lastErrorType = error.javaClass.simpleName.take(48)
+            lastErrorMessage = error.message?.take(200)
+            lastErrorStack = error.stackTrace.take(4).joinToString(" | ") { it.className + "." + it.methodName + ":" + it.lineNumber }
         } finally {
             upstream?.cancel(true)
             downstream?.cancel(true)
@@ -93,11 +101,17 @@ class LocalSshForwarder(
 
     private fun copy(input: java.io.InputStream, output: java.io.OutputStream) {
         val buffer = ByteArray(16 * 1024)
-        while (!closed) {
-            val count = input.read(buffer)
-            if (count < 0) return
-            output.write(buffer, 0, count)
-            output.flush()
+        try {
+            while (!closed) {
+                val count = input.read(buffer)
+                if (count < 0) return
+                output.write(buffer, 0, count)
+                output.flush()
+            }
+        } finally {
+            // Closing the JSch output stream sends SSH_MSG_CHANNEL_EOF. Closing the local
+            // output stream wakes a peer waiting for the end of the forwarded response.
+            try { output.close() } catch (_: Exception) { }
         }
     }
 

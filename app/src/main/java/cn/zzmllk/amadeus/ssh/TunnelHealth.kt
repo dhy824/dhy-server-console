@@ -2,6 +2,9 @@ package cn.zzmllk.amadeus.ssh
 
 import java.net.InetSocketAddress
 import java.net.Socket
+import java.io.BufferedInputStream
+import java.io.ByteArrayOutputStream
+import java.io.InputStream
 import java.util.Locale
 import cn.zzmllk.amadeus.data.IdentityKeyException
 
@@ -38,12 +41,116 @@ fun tunnelHttpStatus(
             write(request.toByteArray(Charsets.US_ASCII))
             flush()
         }
-        val statusLine = socket.getInputStream().bufferedReader(Charsets.ISO_8859_1).readLine()
-        statusLine?.split(" ", limit = 3)?.getOrNull(1)?.toIntOrNull()
+        val input = BufferedInputStream(socket.getInputStream())
+        val statusLine = readHttpLine(input)
+        if (statusLine == null) {
+            null
+        } else {
+            val status = statusLine.split(" ", limit = 3).getOrNull(1)?.toIntOrNull()
+            if (status == null) {
+                null
+            } else {
+                val headers = readHttpHeaders(input)
+                if (headers == null || status in 100..199 || status == 204 || status == 304) {
+                    status
+                } else {
+                    // The probe used to stop after the status line. CPA's management page is
+                    // several megabytes, so that left the remote HTTP connection writing into
+                    // a channel that was immediately reset. Drain the declared body before
+                    // closing the local socket so the next direct-tcpip channel can open cleanly.
+                    drainHttpBody(input, headers)
+                    status
+                }
+            }
+        }
     } catch (_: Exception) {
         null
     } finally {
         try { socket?.close() } catch (_: Exception) { }
+    }
+}
+
+private const val MAX_PROBE_BODY_BYTES = 8L * 1024L * 1024L
+
+private fun readHttpLine(input: InputStream): String? {
+    val bytes = ByteArrayOutputStream()
+    while (bytes.size() <= 32 * 1024) {
+        val value = input.read()
+        if (value < 0) return if (bytes.size() == 0) null else bytes.toString(Charsets.ISO_8859_1.name())
+        if (value == '\n'.code) {
+            val line = bytes.toByteArray()
+            val length = if (line.lastOrNull() == '\r'.code.toByte()) line.size - 1 else line.size
+            return String(line, 0, length, Charsets.ISO_8859_1)
+        }
+        bytes.write(value)
+    }
+    return null
+}
+
+private fun readHttpHeaders(input: InputStream): Map<String, String>? {
+    val headers = linkedMapOf<String, String>()
+    while (true) {
+        val line = readHttpLine(input) ?: return null
+        if (line.isEmpty()) return headers
+        val separator = line.indexOf(':')
+        if (separator <= 0) continue
+        val name = line.substring(0, separator).trim().lowercase(Locale.ROOT)
+        val value = line.substring(separator + 1).trim()
+        headers[name] = if (headers[name].isNullOrEmpty()) value else headers.getValue(name) + "," + value
+    }
+}
+
+private fun drainHttpBody(input: InputStream, headers: Map<String, String>) {
+    val contentLength = headers["content-length"]?.toLongOrNull()
+    val chunked = headers["transfer-encoding"]?.split(',')?.any { it.trim().equals("chunked", ignoreCase = true) } == true
+    when {
+        contentLength != null && contentLength >= 0L -> discardBytes(input, contentLength)
+        chunked -> discardChunkedBody(input)
+        else -> discardUntilEof(input)
+    }
+}
+
+private fun discardBytes(input: InputStream, expected: Long) {
+    require(expected <= MAX_PROBE_BODY_BYTES) { "HTTP probe response is too large" }
+    val buffer = ByteArray(16 * 1024)
+    var remaining = expected
+    while (remaining > 0) {
+        val count = input.read(buffer, 0, minOf(buffer.size.toLong(), remaining).toInt())
+        if (count < 0) return
+        remaining -= count
+    }
+}
+
+private fun discardChunkedBody(input: InputStream) {
+    val buffer = ByteArray(16 * 1024)
+    var total = 0L
+    while (true) {
+        val line = readHttpLine(input) ?: return
+        val size = line.substringBefore(';').trim().toLongOrNull(16) ?: return
+        if (size == 0L) {
+            while (readHttpLine(input)?.isNotEmpty() == true) { }
+            return
+        }
+        require(total + size <= MAX_PROBE_BODY_BYTES) { "HTTP probe response is too large" }
+        var remaining = size
+        while (remaining > 0) {
+            val count = input.read(buffer, 0, minOf(buffer.size.toLong(), remaining).toInt())
+            if (count < 0) return
+            remaining -= count
+            total += count
+        }
+        readHttpLine(input)
+    }
+}
+
+private fun discardUntilEof(input: InputStream) {
+    val buffer = ByteArray(16 * 1024)
+    var total = 0L
+    while (true) {
+        val count = input.read(buffer)
+        if (count < 0) return
+        total += count
+        require(total <= MAX_PROBE_BODY_BYTES) { "HTTP probe response is too large" }
     }
 }
 
