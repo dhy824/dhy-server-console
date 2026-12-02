@@ -15,6 +15,8 @@ import java.util.concurrent.atomic.AtomicInteger
  * This deliberately does not use JSch PortWatcher, whose listener lifecycle is
  * unreliable on some Android network stacks.
  */
+internal fun isLoopbackForwardSource(address: InetAddress): Boolean = address.isLoopbackAddress
+
 class LocalSshForwarder(
     private val session: Session,
     private val remoteHost: String,
@@ -25,7 +27,9 @@ class LocalSshForwarder(
     private val workers = Executors.newCachedThreadPool(ThreadFactory { runnable ->
         Thread(runnable, "amadeus-zako-forward-${threadId.incrementAndGet()}").apply { isDaemon = true }
     })
-    private val listener = ServerSocket(0, 16, InetAddress.getByName(localHost))
+    // Bind across loopback aliases because some Android stacks cannot route a profile alias
+    // back to a socket bound only to that exact alias. Non-loopback clients are rejected below.
+    private val listener = ServerSocket(0, 16, InetAddress.getByName("0.0.0.0"))
     @Volatile private var closed = false
     @Volatile var lastErrorType: String? = null
 
@@ -42,7 +46,11 @@ class LocalSshForwarder(
         try {
             while (!closed) {
                 val client = listener.accept()
-                workers.execute { bridge(client) }
+                if (isLoopbackForwardSource(client.inetAddress)) {
+                    workers.execute { bridge(client) }
+                } else {
+                    try { client.close() } catch (_: Exception) { }
+                }
             }
         } catch (_: Exception) {
             if (!closed) close()

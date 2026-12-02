@@ -9,3 +9,6 @@ dist/chunks-1.4.28/*.b64 text eol=lf
 dist/chunks-1.4.31/*.b64 text eol=lf
 dist/verification-1.4.31.json text eol=lf
 dist/SHA256SUMS-1.4.31.txt text eol=lf
+dist/chunks-1.4.33/*.b64 text eol=lf
+dist/verification-1.4.33.json text eol=lf
+dist/SHA256SUMS-1.4.33.txt text eol=lf

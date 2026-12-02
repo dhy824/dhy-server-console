@@ -346,14 +346,7 @@ class TunnelService : Service() {
             var localPort = cpaForwarder?.localPort ?: error("本机回环转发未建立。")
             var localHost = cpaForwarder?.localHost ?: selected.localHost
             phase = "检查${console.title}"
-            var status = waitForProfileConsole(console, localPort, localHost)
-            if (!cpaConsoleResponseOk(status) && localHost != "127.0.0.1" && cpaSession?.isConnected == true) {
-                cpaForwarder?.close()
-                cpaForwarder = LocalSshForwarder(cpaSession!!, "127.0.0.1", console.remotePort)
-                localPort = cpaForwarder?.localPort ?: error("本机回环转发未建立。")
-                localHost = cpaForwarder?.localHost ?: "127.0.0.1"
-                status = waitForProfileConsole(console, localPort, localHost)
-            }
+            val status = waitForProfileConsole(console, localPort, localHost)
             check(cpaConsoleResponseOk(status)) {
                 if (status == null) "SSH 转发已建立，但网页未响应。请检查服务器上的${console.service.displayName}。"
                 else "网页返回 HTTP $status，通道未就绪。"
