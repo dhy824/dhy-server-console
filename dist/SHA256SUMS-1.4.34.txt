@@ -1,0 +1,3 @@
+addd7f464526a2ab9cf2dbdf57ea72ab095a8949f9756f28d151266ccfb6e2fa  dhy-server-console-1.4.34.apk
+38f136ab5bbfb425a99013867b686414be25417f3d7413a8de98acd5899b5fef  licenses-and-notices-1.4.34.zip
+0b843476a24125f6eeedc1e9f102a86f022aae08cab0707c8bfd0ab5ab5e13ae  verification-1.4.34.json
