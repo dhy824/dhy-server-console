@@ -87,6 +87,48 @@ class TunnelHealthTest {
         assertFalse(cpaConsoleResponseOk(null))
     }
 
+    @Test fun cpaProbeAcceptsASlowValidFirstByteResponse() {
+        val requestHeaders = java.util.concurrent.LinkedBlockingQueue<String>()
+        val status = firstByteProbe(requestHeaders, "bytes 0-0/4051439", "x", delayMs = 1_700)
+        assertTrue(requestHeaders.any { it == "Range: bytes=0-0" })
+        assertEquals(206, status)
+        assertTrue(cpaConsoleResponseOk(status, requestedFirstByte = true))
+        assertFalse(cpaConsoleResponseOk(status))
+    }
+
+    @Test fun cpaProbeRejectsAnInvalidOrMissingPartialBody() {
+        assertNull(firstByteProbe(java.util.concurrent.LinkedBlockingQueue(), "bytes 1-1/4051439", "x"))
+        assertNull(firstByteProbe(java.util.concurrent.LinkedBlockingQueue(), "bytes 0-0/4051439", ""))
+    }
+
+    private fun firstByteProbe(
+        requestHeaders: MutableCollection<String>,
+        responseRange: String,
+        body: String,
+        delayMs: Long = 0
+    ): Int? = ServerSocket(0, 1, java.net.InetAddress.getLoopbackAddress()).use { server ->
+        val worker = thread {
+            server.accept().use { socket ->
+                socket.soTimeout = 2_000
+                val reader = socket.getInputStream().bufferedReader()
+                while (true) {
+                    val line = reader.readLine()?.takeIf(String::isNotEmpty) ?: break
+                    requestHeaders.add(line)
+                }
+                Thread.sleep(delayMs)
+                val response = "HTTP/1.1 206 Partial Content\r\nContent-Range: $responseRange\r\n" +
+                    "Content-Length: 1\r\nConnection: close\r\n\r\n$body"
+                socket.getOutputStream().write(response.toByteArray())
+            }
+        }
+        try {
+            tunnelHttpStatus(server.localPort, "/management.html", 6_000, requestFirstByte = true)
+        } finally {
+            server.close()
+            worker.join(2_000)
+        }
+    }
+
     @Test fun failuresKeepStageAndCauseWithoutLeakingConnectionValues() {
         val secret = "private-user@secret.example /private/key.pem"
         val auth = tunnelFailure(Exception("Auth fail $secret"), "SSH 身份验证与主机校验")

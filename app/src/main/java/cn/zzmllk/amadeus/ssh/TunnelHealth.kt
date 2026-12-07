@@ -22,7 +22,8 @@ fun tunnelHttpStatus(
     port: Int,
     path: String = "/",
     timeoutMillis: Int = 1_500,
-    loopbackHost: String = "127.0.0.1"
+    loopbackHost: String = "127.0.0.1",
+    requestFirstByte: Boolean = false
 ): Int? {
     if (port !in 1024..65535) return null
     if (!loopbackHost.matches(Regex("^127\\.0\\.0\\.(?:[1-9]|1[0-7])$"))) return null
@@ -36,7 +37,8 @@ fun tunnelHttpStatus(
         socket.tcpNoDelay = true
         socket.soTimeout = timeoutMillis
         socket.connect(InetSocketAddress(loopbackHost, port), timeoutMillis)
-        val request = "GET $path HTTP/1.1\r\nHost: $loopbackHost\r\nConnection: close\r\n\r\n"
+        val rangeHeader = if (requestFirstByte) "Range: bytes=0-0\r\n" else ""
+        val request = "GET $path HTTP/1.1\r\nHost: $loopbackHost\r\n${rangeHeader}Connection: close\r\n\r\n"
         socket.getOutputStream().apply {
             write(request.toByteArray(Charsets.US_ASCII))
             flush()
@@ -51,7 +53,11 @@ fun tunnelHttpStatus(
                 null
             } else {
                 val headers = readHttpHeaders(input)
-                if (headers == null || status in 100..199 || status == 204 || status == 304) {
+                if (requestFirstByte && status == 206) {
+                    if (headers?.get("content-range")?.matches(FIRST_BYTE_CONTENT_RANGE) == true &&
+                        headers["content-length"] == "1" && input.read() >= 0
+                    ) status else null
+                } else if (headers == null || status in 100..199 || status == 204 || status == 304) {
                     status
                 } else {
                     // The probe used to stop after the status line. CPA's management page is
@@ -71,6 +77,7 @@ fun tunnelHttpStatus(
 }
 
 private const val MAX_PROBE_BODY_BYTES = 8L * 1024L * 1024L
+private val FIRST_BYTE_CONTENT_RANGE = Regex("bytes 0-0/[1-9][0-9]*")
 
 private fun readHttpLine(input: InputStream): String? {
     val bytes = ByteArrayOutputStream()
@@ -154,7 +161,8 @@ private fun discardUntilEof(input: InputStream) {
     }
 }
 
-fun cpaConsoleResponseOk(status: Int?): Boolean = status == 200
+fun cpaConsoleResponseOk(status: Int?, requestedFirstByte: Boolean = false): Boolean =
+    status == 200 || requestedFirstByte && status == 206
 
 /** Backward-compatible overload for existing callers that pass only a timeout. */
 fun tunnelHttpReady(port: Int, timeoutMillis: Int): Boolean = tunnelHttpReady(port, "/", timeoutMillis)

@@ -323,12 +323,15 @@ class TunnelService : Service() {
             check(profile.hasTrustedHost) { "请先测试此档案并确认服务器主机指纹。" }
             check(profile.localHostOctet != null) { "服务器档案回环地址尚未分配，请编辑并保存档案后重试。" }
             val signature = connectionIdentity(selected.config, selected.keyRevision)
-            val reusable = activeProfileConsole == console && cpaProfileId == profile.id && cpaSession?.isConnected == true &&
-                cpaConnectionSignature == signature && cpaForwarder?.isOpen == true &&
-                cpaConsoleResponseOk(cpaForwarder?.localPort?.let {
-                    tunnelHttpStatus(it, console.probePath, CPA_PROBE_TIMEOUT_MS, cpaForwarder?.localHost ?: selected.localHost)
-                })
-            if (!reusable) {
+            val existingForwarder = cpaForwarder
+            phase = "检查${console.title}"
+            var status = if (
+                activeProfileConsole == console && cpaProfileId == profile.id && cpaSession?.isConnected == true &&
+                cpaConnectionSignature == signature && existingForwarder?.isOpen == true
+            ) {
+                probeProfileConsole(console, existingForwarder)
+            } else null
+            if (!profileConsoleResponseOk(console, status)) {
                 disconnectCpaSession()
                 phase = "读取手机中的 SSH 私钥"
                 val privateKey = activeServerStore.readKey(selected)
@@ -342,13 +345,18 @@ class TunnelService : Service() {
                 activeProfileConsole = console
                 phase = "建立本机回环转发"
                 cpaForwarder = LocalSshForwarder(created, "127.0.0.1", console.remotePort, selected.localHost)
+                phase = "检查${console.title}"
+                status = probeProfileConsole(console, checkNotNull(cpaForwarder))
+                if (status == null && selected.localHost != "127.0.0.1" && created.isConnected) {
+                    cpaForwarder?.close()
+                    val fallback = LocalSshForwarder(created, "127.0.0.1", console.remotePort)
+                    cpaForwarder = fallback
+                    status = probeProfileConsole(console, fallback)
+                }
             }
-            var localPort = cpaForwarder?.localPort ?: error("本机回环转发未建立。")
-            var localHost = cpaForwarder?.localHost ?: selected.localHost
-            phase = "检查${console.title}"
-            val status = waitForProfileConsole(console, localPort, localHost)
-            check(cpaConsoleResponseOk(status)) {
-                if (status == null) "SSH 转发已建立，但网页未响应。请检查服务器上的${console.service.displayName}。"
+            val forwarder = checkNotNull(cpaForwarder) { "本机回环转发未建立。" }
+            check(profileConsoleResponseOk(console, status)) {
+                if (status == null) "SSH 已认证，但回环网页探测未收到 HTTP 响应。"
                 else "网页返回 HTTP $status，通道未就绪。"
             }
             check(activeServerStore.current() == selected) { "当前服务器或私钥已变化，请重新打开网页。" }
@@ -356,9 +364,9 @@ class TunnelService : Service() {
                 requestId = requestId,
                 connecting = false,
                 cpaActive = true,
-                cpaLocalPort = localPort,
+                cpaLocalPort = forwarder.localPort,
                 cpaProfileId = profile.id,
-                cpaLocalHost = localHost,
+                cpaLocalHost = forwarder.localHost,
                 profileConsole = console,
                 activeServerId = selected.profileId,
                 activeServerName = selected.name,
@@ -371,7 +379,7 @@ class TunnelService : Service() {
             val message = when (error.message) {
                 "尚未为此服务器配置 SSH 私钥。", "请先测试此档案并确认服务器主机指纹。",
                 "所选服务器档案不存在。" -> error.message!!
-                else -> error.message?.takeIf { it.startsWith("网页返回 HTTP ") || it.startsWith("SSH 转发已建立，但网页未响应。") }
+                else -> error.message?.takeIf { it.startsWith("网页返回 HTTP ") || it.startsWith("SSH 已认证，但回环网页探测") }
                     ?: tunnelFailure(error, phase)
             }
             publish(previous.copy(
@@ -428,14 +436,17 @@ class TunnelService : Service() {
         }
     }
 
-    private fun waitForProfileConsole(console: ProfileConsole, port: Int, localHost: String): Int? {
-        repeat(CPA_PROBE_ATTEMPTS) { attempt ->
-            val status = tunnelHttpStatus(port, console.probePath, CPA_PROBE_TIMEOUT_MS, localHost)
-            if (status != null) return status
-            if (attempt + 1 < CPA_PROBE_ATTEMPTS) Thread.sleep(CPA_PROBE_INTERVAL_MS)
-        }
-        return null
-    }
+    private fun probeProfileConsole(console: ProfileConsole, forwarder: LocalSshForwarder): Int? =
+        tunnelHttpStatus(
+            forwarder.localPort,
+            console.probePath,
+            PROFILE_PROBE_TIMEOUT_MS,
+            forwarder.localHost,
+            requestFirstByte = console == ProfileConsole.CPA
+        )
+
+    private fun profileConsoleResponseOk(console: ProfileConsole, status: Int?): Boolean =
+        cpaConsoleResponseOk(status, requestedFirstByte = console == ProfileConsole.CPA)
 
     private fun stopAll(message: String) {
         disconnectSession()
@@ -482,10 +493,8 @@ class TunnelService : Service() {
             val cpaHealthy = cpaSession == null || cpaTarget != null && console != null &&
                 active.profileId == cpaTarget.profileId && cpaTarget.supports(console.service) && cpaSession?.isConnected == true &&
                 cpaConnectionSignature == connectionIdentity(cpaTarget.config, cpaTarget.keyRevision) &&
-                cpaForwarder?.isOpen == true && cpaForwarder?.localPort?.let {
-                    cpaConsoleResponseOk(
-                        tunnelHttpStatus(it, console.probePath, CPA_PROBE_TIMEOUT_MS, cpaForwarder?.localHost ?: cpaTarget.localHost)
-                    )
+                cpaForwarder?.takeIf { it.isOpen }?.let {
+                    profileConsoleResponseOk(console, probeProfileConsole(console, it))
                 } == true
             if (normalHealthy && cpaHealthy) return
             if (!normalHealthy) disconnectSession()
@@ -614,9 +623,7 @@ class TunnelService : Service() {
         private const val ZAKO_PROBE_TIMEOUT_MS = 1_500
         private const val ZAKO_PROBE_INTERVAL_MS = 250L
         private const val ZAKO_PROBE_ATTEMPTS = 8
-        private const val CPA_PROBE_TIMEOUT_MS = 1_500
-        private const val CPA_PROBE_INTERVAL_MS = 250L
-        private const val CPA_PROBE_ATTEMPTS = 8
+        private const val PROFILE_PROBE_TIMEOUT_MS = 6_000
         private const val CHANNEL_ID = "amadeus_tunnels"
         private const val NOTIFICATION_ID = 8317
     }
