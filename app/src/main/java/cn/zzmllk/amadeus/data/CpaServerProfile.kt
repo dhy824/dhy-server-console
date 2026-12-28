@@ -18,7 +18,6 @@ enum class ServerService(val storageKey: String, val displayName: String) {
     TERMINAL("terminal", "终端"),
     API("api", "反代 API"),
     ASTRBOT("astrbot", "AstrBot"),
-    ZAKO("zako", "Zako"),
     SUBSCRIPTIONS("subscriptions", "订阅管理"),
     SPEED_TEST("speed_test", "节点测速"),
     REVIEW("review", "审核"),
@@ -137,7 +136,7 @@ object CpaProfileCodec {
                             List(services.length()) { services.optString(it) }
                                 .mapNotNull { key -> ServerService.entries.firstOrNull { it.storageKey == key } }
                                 .toSet()
-                        } ?: setOf(ServerService.CPA)
+                        } ?: if (row.has("configuredServices")) emptySet() else setOf(ServerService.CPA)
                     )
                 }
             }

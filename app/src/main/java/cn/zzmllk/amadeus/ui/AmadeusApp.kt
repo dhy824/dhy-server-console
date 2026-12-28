@@ -276,14 +276,12 @@ fun AmadeusApp(
                                     serverProfile = activeServerProfile,
                                     showApi = ServerService.API in configuredServices,
                                     showAstrBot = ServerService.ASTRBOT in configuredServices,
-                                    showZako = ServerService.ZAKO in configuredServices,
                                     showReview = ServerService.REVIEW in configuredServices,
                                     showDistillation = ServerService.DISTILLATION in configuredServices,
                                     showSpeedTest = ServerService.SPEED_TEST in configuredServices,
                                     busy = busy,
                                     onOpenApi = { viewModel.open(ConsoleTarget.API) },
                                     onOpenAstrBot = { viewModel.open(ConsoleTarget.ASTRBOT) },
-                                    onOpenZako = { viewModel.open(ConsoleTarget.ZAKO) },
                                     onOpenProfileConsole = viewModel::openProfileConsole,
                                     onStopProfileConsole = viewModel::stopCpaTunnel,
                                     onOpenDistillation = { viewModel.open(ConsoleTarget.ASTRBOT, analysis = true) },
@@ -476,10 +474,10 @@ private fun AppHeader(
             Text("Amadeus", style = MaterialTheme.typography.bodySmall, color = MutedInk)
         }
         StatusBadge(
-            active = tunnel.apiActive || tunnel.astrBotActive || tunnel.zakoActive || tunnel.cpaActive,
+            active = tunnel.apiActive || tunnel.astrBotActive || tunnel.cpaActive,
             text = when {
                 busy || tunnel.connecting -> "处理中"
-                tunnel.apiActive || tunnel.astrBotActive || tunnel.zakoActive || tunnel.cpaActive -> "通道运行中"
+                tunnel.apiActive || tunnel.astrBotActive || tunnel.cpaActive -> "通道运行中"
                 else -> "待机"
             }
         )
@@ -495,14 +493,12 @@ internal fun DashboardScreen(
     serverProfile: CpaServerProfile?,
     showApi: Boolean,
     showAstrBot: Boolean,
-    showZako: Boolean,
     showReview: Boolean,
     showDistillation: Boolean,
     showSpeedTest: Boolean,
     busy: Boolean,
     onOpenApi: () -> Unit,
     onOpenAstrBot: () -> Unit,
-    onOpenZako: () -> Unit,
     onOpenProfileConsole: (String, ProfileConsolePage) -> Unit,
     onStopProfileConsole: () -> Unit,
     onOpenDistillation: () -> Unit,
@@ -547,19 +543,9 @@ internal fun DashboardScreen(
             enabled = !busy,
             onClick = onOpenDistillation
         )
-        if (showZako) ActionCard(
-            icon = Icons.Rounded.Security,
-            eyebrow = "ZAKO",
-            title = "Zako WebUI",
-            description = "通过 SSH 安全通道打开 Zako 管理页面。",
-            active = tunnel.zakoActive,
-            buttonText = "打开 Zako WebUI",
-            enabled = !busy,
-            onClick = onOpenZako
-        )
         val profileConsole = serverProfile?.let(ProfileConsole::forProfile)
         val connecting = tunnel.connecting && tunnel.cpaProfileId == serverProfile?.id
-        val hasTunnel = tunnel.apiActive || tunnel.astrBotActive || tunnel.zakoActive || tunnel.cpaActive
+        val hasTunnel = tunnel.apiActive || tunnel.astrBotActive || tunnel.cpaActive
         if (serverProfile != null && profileConsole != null) {
             ResponsivePair(
                 minItemWidth = 300.dp,
@@ -1166,7 +1152,7 @@ private fun ServerProfileCard(
     onTest: () -> Unit
 ) {
     var expanded by rememberSaveable { mutableStateOf(false) }
-    val services = profile.configuredServices.joinToString("、") { it.displayName }
+    val services = profile.configuredServices.joinToString("、") { it.displayName }.ifBlank { "未配置可用服务" }
     val keyStatus = when {
         sharedKey && !profile.hasTrustedHost -> "使用全服务器共用私钥 · 需核对主机指纹"
         sharedKey -> "使用全服务器共用私钥"

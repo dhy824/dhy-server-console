@@ -49,6 +49,7 @@ import androidx.core.net.toUri
 import androidx.core.content.ContextCompat
 import androidx.core.view.doOnLayout
 import androidx.lifecycle.lifecycleScope
+import cn.zzmllk.amadeus.service.ConsoleRoute
 import cn.zzmllk.amadeus.service.TunnelService
 import cn.zzmllk.amadeus.service.TunnelRuntime
 import cn.zzmllk.amadeus.data.ProfileConsole
@@ -69,6 +70,17 @@ import java.util.UUID
 class WebConsoleActivity : ComponentActivity() {
     private var externalBrowserOpening = false
 
+    private fun requestedRoute(): ConsoleRoute? = ConsoleRoute.resolve(
+        intent.getStringExtra(EXTRA_TUNNEL_ACTION),
+        intent.getBooleanExtra(EXTRA_SERVER_PROFILE_SELECTED, false),
+        intent.getStringExtra(EXTRA_SERVER_PROFILE_ID),
+        intent.getStringExtra(EXTRA_CPA_PROFILE_ID)
+    )
+
+    private fun current(route: ConsoleRoute, url: String) = isCurrentConsoleRequest(
+        route, url, intent.getStringExtra(EXTRA_SERVER_PROFILE_ID), TunnelRuntime.state.value
+    )
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val darkTheme = resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK ==
@@ -76,8 +88,8 @@ class WebConsoleActivity : ComponentActivity() {
         enableAmadeusEdgeToEdge(darkTheme)
         val title = intent.getStringExtra(EXTRA_TITLE).orEmpty().ifBlank { "本机控制台" }
         val url = intent.getStringExtra(EXTRA_URL).orEmpty()
-        val profileConsole = TunnelService.profileConsoleForAction(intent.getStringExtra(EXTRA_TUNNEL_ACTION))
-        if (!isAllowedConsoleUrl(url)) {
+        val route = requestedRoute()
+        if (route == null || !current(route, url)) {
             finish()
             return
         }
@@ -85,8 +97,8 @@ class WebConsoleActivity : ComponentActivity() {
             AmadeusTheme(darkTheme = darkTheme) {
                 var webView by remember { mutableStateOf<WebView?>(null) }
                 BackHandler {
-                    val current = webView
-                    if (current?.canGoBack() == true) current.goBack() else finish()
+                    val view = webView
+                    if (current(route, url) && view?.canGoBack() == true) view.goBack() else finish()
                 }
                 DisposableEffect(Unit) {
                     onDispose {
@@ -132,10 +144,11 @@ class WebConsoleActivity : ComponentActivity() {
                     Box(Modifier.fillMaxSize().padding(padding)) {
                         AndroidView(
                             factory = {
-                                createWebView(darkTheme, url, profileConsole).also { view ->
+                                createWebView(darkTheme, url, route).also { view ->
                                     webView = view
                                     view.doOnLayout {
-                                        if (view.url == null) view.loadUrl(url)
+                                        if (!current(route, url)) finish()
+                                        else if (view.url == null) view.loadUrl(url)
                                     }
                                 }
                             },
@@ -154,7 +167,7 @@ class WebConsoleActivity : ComponentActivity() {
     private fun createWebView(
         darkTheme: Boolean,
         initialUrl: String,
-        console: ProfileConsole?
+        route: ConsoleRoute
     ): WebView = WebView(this).apply {
         layoutParams = ViewGroup.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT,
@@ -183,9 +196,10 @@ class WebConsoleActivity : ComponentActivity() {
         webChromeClient = WebChromeClient()
         webViewClient = object : WebViewClient() {
             override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
+                if (!current(route, initialUrl)) return true
                 val destination = request?.url?.toString().orEmpty()
                 if (isSameConsoleOrigin(initialUrl, destination)) return false
-                if (console == ProfileConsole.SEARXNG && request != null &&
+                if (route.console == ProfileConsole.SEARXNG && request != null &&
                     request.isForMainFrame && request.hasGesture() && isExternalSearchResultUrl(destination)
                 ) {
                     runCatching { launchBrowser(destination) }.onFailure {
@@ -199,33 +213,27 @@ class WebConsoleActivity : ComponentActivity() {
 
     private fun openInExternalBrowser(url: String) {
         if (externalBrowserOpening) return
-        val tunnelAction = intent.getStringExtra(EXTRA_TUNNEL_ACTION) ?: return
-        val console = TunnelService.profileConsoleForAction(tunnelAction)
-        if (console == null && tunnelAction !in setOf(
-                TunnelService.ACTION_START_API, TunnelService.ACTION_START_ASTRBOT, TunnelService.ACTION_START_ZAKO
-            )
-        ) return
+        val route = requestedRoute() ?: return
+        val console = route.console
         lifecycleScope.launch {
+            if (!current(route, url)) {
+                finish()
+                return@launch
+            }
             externalBrowserOpening = true
             Toast.makeText(this@WebConsoleActivity, "正在确认浏览器通道……", Toast.LENGTH_SHORT).show()
             try {
                 val requestId = UUID.randomUUID().toString()
-                requestTunnel(tunnelAction, forceReconnect = false, requestId = requestId)
                 val browserUrl = if (console != null) {
                     val page = ProfileConsolePage.forPath(console, URI(url).path) ?: error("网页入口无效。")
+                    requestTunnel(route.action, forceReconnect = false, requestId = requestId)
                     awaitProfileTunnel(requestId, page)
-                } else if (tunnelAction != TunnelService.ACTION_START_ZAKO) {
-                    var reachable = waitUntilReachable(url, NORMAL_PROBE_TIMEOUT_MS)
-                    if (!reachable) {
-                        requestTunnel(tunnelAction, forceReconnect = true, requestId = UUID.randomUUID().toString())
-                        reachable = waitUntilReachable(url, RECONNECT_PROBE_TIMEOUT_MS)
-                    }
-                    check(reachable) { "local tunnel unavailable" }
-                    url
                 } else {
-                    awaitZakoTunnel(requestId)
+                    val ready = openDefaultTunnel(route, requestId, false, url)
+                    check(ready || current(route, url) && openDefaultTunnel(route, UUID.randomUUID().toString(), true, url))
                     url
                 }
+                check(current(route, browserUrl))
                 launchBrowser(browserUrl)
             } catch (_: Exception) {
                 Toast.makeText(
@@ -259,8 +267,7 @@ class WebConsoleActivity : ComponentActivity() {
     private suspend fun awaitProfileTunnel(requestId: String, page: ProfileConsolePage): String = withTimeout(35_000) {
         val profileId = intent.getStringExtra(EXTRA_CPA_PROFILE_ID) ?: error("服务器档案缺失。")
         val state = TunnelRuntime.state.first {
-            it.requestId == requestId && it.cpaProfileId == profileId && !it.connecting &&
-                (it.error != null || it.cpaActive && it.profileConsole == page.console)
+            it.finishedProfileRequest(requestId, profileId, page.console)
         }
         state.error?.let { error(it) }
         val port = state.cpaLocalPort ?: error("网页通道未就绪。")
@@ -268,13 +275,14 @@ class WebConsoleActivity : ComponentActivity() {
         page.localUrl(host, port)
     }
 
-    private suspend fun awaitZakoTunnel(requestId: String) {
-        withTimeout(35_000) {
-            val state = TunnelRuntime.state.first {
-                it.requestId == requestId && !it.connecting && (it.error != null || it.zakoActive)
-            }
-            state.error?.let { error(it) }
+    private suspend fun openDefaultTunnel(route: ConsoleRoute, id: String, force: Boolean, url: String): Boolean {
+        requestTunnel(route.action, forceReconnect = force, requestId = id)
+        val state = withTimeout(35_000) {
+            TunnelRuntime.state.first { it.requestId == id && !it.connecting }
         }
+        if (state.error != null) return false
+        check(current(route, url))
+        return waitUntilReachable(url, if (force) RECONNECT_PROBE_TIMEOUT_MS else NORMAL_PROBE_TIMEOUT_MS)
     }
 
     private suspend fun waitUntilReachable(url: String, timeoutMs: Long): Boolean = withContext(Dispatchers.IO) {

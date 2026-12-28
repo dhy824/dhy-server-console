@@ -1,0 +1,107 @@
+name: Verify or publish Android
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Exact source version without v (X.Y.Z)
+        required: true
+        type: string
+      verify_package:
+        description: Check signed assets and version progression without publishing
+        required: true
+        type: boolean
+        default: false
+      publish:
+        description: Publish verified assets from the current main commit
+        required: true
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: android-release
+  cancel-in-progress: false
+
+env:
+  VERSION: ${{ inputs.version }}
+  GH_REPO: ${{ github.repository }}
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Refuse a publish request outside main
+        if: inputs.publish && github.ref != 'refs/heads/main'
+        run: |
+          echo 'Publication requires the current main commit.'
+          exit 1
+      - name: Verify exact public source
+        run: python3 -B tests/verify_public_source.py --version "$VERSION"
+      - name: Check package against existing releases
+        if: inputs.verify_package || inputs.publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          previous="$(gh api "repos/$GH_REPO/releases/latest" --jq .tag_name)"
+          gh api --paginate "repos/$GH_REPO/tags?per_page=100" --jq '.[].name' > "$RUNNER_TEMP/tags"
+          python3 -B tests/verify_public_source.py --version "$VERSION" \
+            --previous "$previous" --tags "$RUNNER_TEMP/tags" --package-dir "$RUNNER_TEMP/assets"
+
+  publish:
+    needs: verify
+    if: github.event_name == 'workflow_dispatch' && inputs.publish && github.ref == 'refs/heads/main'
+    permissions:
+      contents: write
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Stage, download and verify all four assets before publishing
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          tag="v$VERSION"
+          assets="$RUNNER_TEMP/assets"
+          downloaded="$RUNNER_TEMP/downloaded"
+          previous="$(gh api "repos/$GH_REPO/releases/latest" --jq .tag_name)"
+          gh api --paginate "repos/$GH_REPO/tags?per_page=100" --jq '.[].name' > "$RUNNER_TEMP/tags"
+          python3 -B tests/verify_public_source.py --version "$VERSION" \
+            --previous "$previous" --tags "$RUNNER_TEMP/tags" --package-dir "$assets"
+          gh api --paginate "repos/$GH_REPO/releases?per_page=100" --jq '.[].tag_name' > "$RUNNER_TEMP/releases"
+          if grep -Fxq -- "$tag" "$RUNNER_TEMP/releases"; then
+            echo 'A release or draft already exists. Review it before retrying.'
+            exit 1
+          fi
+          check_origin() {
+            test "$(gh api "repos/$GH_REPO/commits/main" --jq .sha)" = "$GITHUB_SHA"
+            test "$(gh api "repos/$GH_REPO/releases/latest" --jq .tag_name)" = "$previous"
+            gh api "repos/$GH_REPO/git/matching-refs/tags/$tag" --jq '.[].ref' > "$RUNNER_TEMP/matching"
+            if grep -Fxq -- "refs/tags/$tag" "$RUNNER_TEMP/matching"; then
+              echo 'Tag already exists.'
+              exit 1
+            fi
+          }
+          check_origin
+          gh release create "$tag" --repo "$GH_REPO" --target "$GITHUB_SHA" --draft \
+            --title "dhy 服务器简易控制台 $tag" --notes-file "dist/release-notes-$VERSION.md"
+          gh release upload "$tag" "$assets"/* --repo "$GH_REPO"
+          gh release download "$tag" --repo "$GH_REPO" --dir "$downloaded"
+          diff -qr "$assets" "$downloaded"
+          (cd "$downloaded" && sha256sum --check "SHA256SUMS-$VERSION.txt")
+          check_origin
+          gh release edit "$tag" --repo "$GH_REPO" --draft=false --latest
+          test "$(gh api "repos/$GH_REPO/releases/latest" --jq .tag_name)" = "$tag"
+          test "$(gh api "repos/$GH_REPO/commits/$tag" --jq .sha)" = "$GITHUB_SHA"

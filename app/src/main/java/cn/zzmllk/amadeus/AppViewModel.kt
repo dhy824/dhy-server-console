@@ -20,6 +20,7 @@ import cn.zzmllk.amadeus.data.SecureKeyStore
 import cn.zzmllk.amadeus.data.ServerConnectionFile
 import cn.zzmllk.amadeus.data.ServerService
 import cn.zzmllk.amadeus.service.TunnelRuntime
+import cn.zzmllk.amadeus.service.ConsoleRoute
 import cn.zzmllk.amadeus.service.TunnelService
 import cn.zzmllk.amadeus.ssh.HostProbe
 import cn.zzmllk.amadeus.ssh.SshEngine
@@ -49,7 +50,7 @@ const val REVIEW_ROUTE = "/#/plugin-page/astrbot_plugin_identity_guard/review"
 
 const val DISTILLATION_ROUTE = "/#/plugin-page/astrbot_plugin_identity_guard/analysis"
 
-enum class ConsoleTarget { API, ASTRBOT, ZAKO }
+enum class ConsoleTarget { API, ASTRBOT }
 
 data class ConsoleRequest(
     val title: String,
@@ -486,7 +487,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 check(selected.hasKey) { "请先为当前服务器配置 SSH 私钥。" }
                 check(profile.hasTrustedHost) { "请先测试此档案并核对服务器指纹。" }
                 val requestId = UUID.randomUUID().toString()
-                val action = TunnelService.actionForProfileConsole(console)
+                val action = ConsoleRoute.forProfile(console).action
                 ContextCompat.startForegroundService(
                     getApplication(),
                     Intent(getApplication(), TunnelService::class.java)
@@ -498,8 +499,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 )
                 val state = withTimeout(35_000) {
                     TunnelRuntime.state.first {
-                        it.requestId == requestId && it.cpaProfileId == profile.id && !it.connecting &&
-                            (it.error != null || it.cpaActive && it.profileConsole == console)
+                        it.finishedProfileRequest(requestId, profile.id, console)
                     }
                 }
                 state.error?.let { error(it) }
@@ -536,16 +536,14 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                         analysis -> ServerService.DISTILLATION
                         else -> ServerService.ASTRBOT
                     }
-                    ConsoleTarget.ZAKO -> ServerService.ZAKO
                 }
                 check(selected.supports(requiredService)) { "当前服务器未配置${requiredService.displayName}。" }
                 check(selected.hasKey) { "请先为当前服务器配置 SSH 私钥。" }
                 check(selected.config.hasTrustedHost) { "请先测试当前服务器并确认主机指纹。" }
                 val requestId = UUID.randomUUID().toString()
                 val action = when (target) {
-                    ConsoleTarget.API -> TunnelService.ACTION_START_API
-                    ConsoleTarget.ASTRBOT -> TunnelService.ACTION_START_ASTRBOT
-                    ConsoleTarget.ZAKO -> TunnelService.ACTION_START_ZAKO
+                    ConsoleTarget.API -> ConsoleRoute.API.action
+                    ConsoleTarget.ASTRBOT -> ConsoleRoute.ASTRBOT.action
                 }
                 ContextCompat.startForegroundService(
                     getApplication(),
@@ -559,7 +557,6 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                         state.requestId == requestId && !state.connecting && (state.error != null || when (target) {
                             ConsoleTarget.API -> state.apiActive
                             ConsoleTarget.ASTRBOT -> state.astrBotActive
-                            ConsoleTarget.ZAKO -> state.zakoActive
                         })
                     }
                 }
@@ -574,12 +571,6 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     ConsoleTarget.ASTRBOT -> ConsoleRequest(
                         (if (review) "AstrBot 审核中心" else if (analysis) "AstrBot 蒸馏中心" else "AstrBot 控制台") + " · ${selected.name}",
                         "http://${selected.localHost}:${selected.config.astrBotLocalPort}" + (if (review) REVIEW_ROUTE else if (analysis) DISTILLATION_ROUTE else ""), action,
-                        serverProfileId = selected.profileId
-                    )
-                    ConsoleTarget.ZAKO -> ConsoleRequest(
-                        "Zako WebUI · ${selected.name}",
-                        "http://${selected.localHost}:${tunnelState.zakoLocalPort ?: error("Zako 本地端口未建立。")}/",
-                        action,
                         serverProfileId = selected.profileId
                     )
                 }

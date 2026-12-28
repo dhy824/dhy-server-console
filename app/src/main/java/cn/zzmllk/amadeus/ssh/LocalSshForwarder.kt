@@ -25,7 +25,7 @@ class LocalSshForwarder(
 ) : AutoCloseable {
     private val threadId = AtomicInteger(0)
     private val workers = Executors.newCachedThreadPool(ThreadFactory { runnable ->
-        Thread(runnable, "amadeus-zako-forward-${threadId.incrementAndGet()}").apply { isDaemon = true }
+        Thread(runnable, "amadeus-profile-forward-${threadId.incrementAndGet()}").apply { isDaemon = true }
     })
     // Bind across loopback aliases because some Android stacks cannot route a profile alias
     // back to a socket bound only to that exact alias. Non-loopback clients are rejected below.

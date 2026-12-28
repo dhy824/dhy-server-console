@@ -53,6 +53,32 @@ class CpaServerProfileTest {
     }
 
     @Test
+    fun retiredOnlyProfilesStayInertAndRetainEndpointAndPin() {
+        val source = profile(localHostOctet = 4, key = "cHVibGljLWtleQ==", keyType = "ssh-ed25519")
+        val rows = org.json.JSONArray(CpaProfileCodec.encode(listOf(source)))
+        val original = rows.getJSONObject(0)
+        for (field in listOf(org.json.JSONArray().put("zako"), org.json.JSONArray(), "zako", org.json.JSONObject.NULL)) {
+            original.put("configuredServices", field)
+            val restored = CpaProfileCodec.decode(rows.toString()).single()
+            assertEquals(source.copy(configuredServices = emptySet()), restored)
+            assertEquals(null, ProfileConsole.forProfile(restored))
+            assertEquals(restored, CpaProfileCodec.decode(CpaProfileCodec.encode(listOf(restored))).single())
+        }
+    }
+
+    @Test
+    fun mixedLegacyProfilesKeepOnlyTheExplicitSupportedServices() {
+        val original = profile(localHostOctet = 4)
+        val rows = org.json.JSONArray(CpaProfileCodec.encode(listOf(original)))
+        rows.getJSONObject(0).put("configuredServices", org.json.JSONArray().put("zako").put("astrbot").put("api"))
+        val restored = CpaProfileCodec.decode(rows.toString()).single()
+        assertEquals(setOf(ServerService.API, ServerService.ASTRBOT), restored.configuredServices)
+        assertFalse(CpaProfileCodec.encode(listOf(restored)).contains("zako"))
+        assertFalse(aliyunServices.any { it.storageKey == "zako" })
+        assertEquals(null, ProfileConsole.forProfile(restored))
+    }
+
+    @Test
     fun changedEndpointDropsTheOldHostPinButRenameKeepsIt() {
         val original = profile(key = "cHVibGljLWtleQ==", keyType = "ssh-ed25519", localHostOctet = 2)
 
@@ -169,6 +195,9 @@ class CpaServerProfileTest {
         }
         org.junit.Assert.assertThrows(IllegalArgumentException::class.java) {
             ServerConnectionFile.decode(file(metadata("terminal")))
+        }
+        org.junit.Assert.assertThrows(IllegalArgumentException::class.java) {
+            ServerConnectionFile.decode(file(metadata("zako")))
         }
         org.junit.Assert.assertThrows(IllegalArgumentException::class.java) {
             ServerConnectionFile.decode(file(metadata("cpa", "65536")))

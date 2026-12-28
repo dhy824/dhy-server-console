@@ -33,22 +33,68 @@ class UpdatesViewModel(application: Application) : AndroidViewModel(application)
     val message = mutableMessage.asStateFlow()
     private val mutablePending = MutableStateFlow(true)
     val pending = mutablePending.asStateFlow()
-    private var receipt: JSONObject? = null
-    private var receiptBroken = false
+    private val mutableRequestId = MutableStateFlow<String?>(null)
+    val requestId = mutableRequestId.asStateFlow()
+    private var visibleIdentity: String? = null
+    private val recovery = UpdateRecovery(object : UpdateStorage {
+        private fun file(id: String?): AtomicFile {
+            if (id == null) return last
+            check(Regex("[0-9a-f]{32}").matches(id))
+            return AtomicFile(File(receipts, "$id.json"))
+        }
 
-    init {
-        try {
-            receipt = if (last.baseFile.exists() || File(last.baseFile.path + ".bak").exists()) JSONObject(last.readFully().toString(Charsets.UTF_8)) else null
-            receipt?.let {
-                check(Regex("[0-9a-f]{32}").matches(it.getString("request_id")))
-                check(Regex("[0-9a-f]{64}").matches(it.getString("identity")))
-                check(it.has("resolved"))
-                mutableMessage.value = "已恢复任务 ${it.getString("request_id")}，可查询服务器结果。"
+        override fun read(id: String?): String? {
+            val source = file(id)
+            if (!source.baseFile.exists() && !File(source.baseFile.path + ".bak").exists()) return null
+            val bytes = source.readFully()
+            return bytes.toString(Charsets.UTF_8).also { check(it.toByteArray(Charsets.UTF_8).contentEquals(bytes)) }
+        }
+
+        override fun historyIds(): Set<String> {
+            if (!receipts.exists()) return emptySet()
+            return checkNotNull(receipts.list()).mapNotNull {
+                val name = it.removeSuffix(".bak")
+                if (name.endsWith(".json")) name.removeSuffix(".json") else null
+            }.toSet()
+        }
+
+        override fun write(id: String?, text: String) {
+            if (id != null) check(receipts.isDirectory || receipts.mkdirs())
+            val target = file(id)
+            val stream = target.startWrite()
+            try { stream.write(text.toByteArray(Charsets.UTF_8)); target.finishWrite(stream) }
+            catch (error: Exception) { target.failWrite(stream); throw error }
+        }
+    })
+
+    private fun displayRecord(saved: JSONObject?) {
+        mutableRequestId.value = saved?.getString("request_id")
+        mutablePending.value = saved?.getBoolean("resolved") == false
+    }
+
+    private suspend fun reload(): JSONObject? = try {
+        runInterruptible(Dispatchers.IO) { recovery.current() }.also { displayRecord(it) }
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (_: Exception) {
+        mutablePending.value = true
+        mutableRequestId.value = null
+        error("本机任务回执无法核实，已阻止新升级。请由维护端核对原任务，勿清除应用数据。")
+    }
+
+    fun refreshConnection() = action {
+        val previous = mutableRequestId.value
+        val saved = reload()
+        val active = identity(servers.current())
+        if (visibleIdentity != active || previous != mutableRequestId.value) {
+            mutableItems.value = UpdateProtocol.catalog()
+            if (mutablePlan.value?.identity != active) mutablePlan.value = null
+            visibleIdentity = active
+            mutableMessage.value = when {
+                saved == null -> "检查仅读取版本信息，不会安装更新。"
+                saved.getString("identity") != active -> "上次任务属于其他连接，请恢复原连接后按原编号核对。"
+                else -> UpdateProtocol.localRefusal(saved) ?: "已恢复本机任务编号，可查询服务器结果。"
             }
-            mutablePending.value = receipt?.getBoolean("resolved") == false
-        } catch (_: Exception) {
-            receiptBroken = true
-            mutableMessage.value = "本机任务回执无法读取，已阻止新升级。请由维护端核对服务器任务后恢复回执，勿清除应用数据。"
         }
     }
 
@@ -61,12 +107,15 @@ class UpdatesViewModel(application: Application) : AndroidViewModel(application)
     private fun unchanged(expected: String) {
         check(identity(servers.current()) == expected) { "当前服务器或私钥已变化；请切回原服务器查询，或重新检查。" }
     }
-    private suspend fun request(connection: ActiveServerConnection, expected: String, payload: JSONObject): JSONObject = runInterruptible(Dispatchers.IO) {
+    private fun exchange(connection: ActiveServerConnection, expected: String, payload: JSONObject): JSONObject {
+        if (Thread.currentThread().isInterrupted) throw CancellationException()
         unchanged(expected)
         val privateKey = servers.readKey(connection)
-        try { JSONObject(SshEngine.projectUpdateRequest(connection.config, privateKey, payload.toString())) }
+        return try { UpdateJson.parse(SshEngine.projectUpdateRequest(connection.config, privateKey, payload.toString())) }
         finally { privateKey.fill(0) }
     }
+    private suspend fun request(connection: ActiveServerConnection, expected: String, payload: JSONObject) =
+        runInterruptible(Dispatchers.IO) { exchange(connection, expected, payload) }
     private fun action(block: suspend () -> Unit) {
         if (mutableBusy.value) return
         mutableBusy.value = true
@@ -101,6 +150,7 @@ class UpdatesViewModel(application: Application) : AndroidViewModel(application)
         catch (_: Exception) { inventoryError = true; JSONObject() }
         for ((index, project) in UpdateProtocol.catalog().withIndex()) {
             unchanged(expected)
+            if (!UpdateProtocol.canCheckRelease(project.id)) continue
             var item = project.copy(installed = inventory.optString(project.id).ifBlank { "读取失败/未安装" },
                 notes = if (inventoryError) "服务器版本读取失败。\n" else "")
             if (item.id == "nginx") item = item.copy(notes = item.notes + "APT 已安装：${inventory.optString("nginx_package")}；本地索引候选：${inventory.optString("nginx_candidate")}。未刷新索引，不能据此判定没有安全更新。")
@@ -117,7 +167,8 @@ class UpdatesViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun prepare(project: String) = action {
-        check(!mutablePending.value && !receiptBroken) { "请先查询并核对上一项升级结果。" }
+        check(UpdateProtocol.canUpgrade(project)) { "此项目仅支持查看。" }
+        check(reload()?.getBoolean("resolved") != false) { "请先查询并核对上一项升级结果。" }
         mutablePlan.value = null
         val connection = snapshot()
         val expected = identity(connection)
@@ -132,17 +183,14 @@ class UpdatesViewModel(application: Application) : AndroidViewModel(application)
 
     fun dismissPlan() { mutablePlan.value = null }
 
-    private fun save(value: JSONObject) {
-        receipts.mkdirs()
-        fun write(file: AtomicFile) {
-            val stream = file.startWrite()
-            try { stream.write(value.toString().toByteArray(Charsets.UTF_8)); file.finishWrite(stream) }
-            catch (error: Exception) { file.failWrite(stream); throw error }
+    private suspend fun reconcile(operation: () -> UpdateObservation) {
+        val result = try {
+            runInterruptible(Dispatchers.IO) { operation() }
+        } finally {
+            // Also refresh after a lost response or a failed persistence step.
+            reload()
         }
-        // The pointer is authoritative and must be durable before dispatch.
-        write(last)
-        write(AtomicFile(File(receipts, value.getString("request_id") + ".json")))
-        receipt = value
+        mutableMessage.value = result.messageFor(identity(servers.current()), mutableRequestId.value)
     }
 
     fun confirm() {
@@ -150,42 +198,24 @@ class UpdatesViewModel(application: Application) : AndroidViewModel(application)
         if (mutableBusy.value) return
         mutablePlan.value = null // consume this confirmation; repeated taps cannot dispatch it twice
         action {
-            check(!mutablePending.value && !receiptBroken) { "上一项升级尚未核对。" }
+            check(!mutablePending.value) { "上一项升级尚未核对。" }
             val connection = snapshot()
-            UpdateProtocol.confirm(selected, identity(connection), now())
-            val saved = JSONObject().put("request_id", selected.requestId).put("plan_hash", selected.hash)
-                .put("project", selected.project).put("identity", selected.identity).put("resolved", false)
-            mutablePending.value = true
-            receipt = saved
-            runInterruptible(Dispatchers.IO) { save(saved) }
-            mutableMessage.value = "正在提交任务 ${selected.requestId}；断线后请查询原任务。"
-            val reply = request(connection, selected.identity, JSONObject().put("action", "execute").put("plan", JSONObject(selected.raw)))
-            // Explicit pre-submission refusals from the fixed helper have no receipt ID.
-            if (reply.optString("status") == "refused" && !reply.has("request_id") && reply.optString("reason") in
-                setOf("maintenance_busy", "plan_expired", "plan_or_baseline_changed", "major_version_requires_compatibility_review", "no_newer_stable_version", "no_upgrade_in_cached_apt_index")) {
-                reply.put("request_id", selected.requestId)
+            check(identity(connection) == selected.identity) { "连接已变化，请重新准备计划。" }
+            reconcile {
+                recovery.submit(selected, { identity(servers.current()) }, ::now, { saved ->
+                    displayRecord(saved)
+                    mutableMessage.value = "正在提交任务，断线后请按原编号查询。"
+                }) { exchange(connection, selected.identity, it) }
             }
-            acceptReply(reply, saved)
         }
     }
 
-    private suspend fun acceptReply(reply: JSONObject, saved: JSONObject) {
-        val id = saved.getString("request_id")
-        check(!reply.has("request_id") || reply.optString("request_id") == id) { "响应任务编号不匹配，请查询原任务。" }
-        check(!reply.has("plan_hash") || reply.optString("plan_hash") == saved.getString("plan_hash")) { "响应计划摘要不匹配，请由维护端核对原任务。" }
-        val next = JSONObject(saved.toString()).put("resolved", UpdateProtocol.resolved(reply, id))
-        runInterruptible(Dispatchers.IO) { save(next) }
-        mutablePending.value = !next.getBoolean("resolved")
-        mutableMessage.value = UpdateProtocol.describe(reply) + "\n任务/备份编号：$id"
-    }
-
     fun query() = action {
-        check(!receiptBroken) { "回执损坏，请由维护端恢复。" }
-        val saved = receipt ?: error("尚无已提交的升级任务。")
+        val id = mutableRequestId.value
         val connection = snapshot()
-        val expected = saved.getString("identity")
-        unchanged(expected)
-        val reply = request(connection, expected, JSONObject().put("action", "result").put("request_id", saved.getString("request_id")))
-        acceptReply(reply, saved)
+        val expected = identity(connection)
+        reconcile {
+            recovery.query(id, expected) { exchange(connection, expected, it) }
+        }
     }
 }

@@ -8,6 +8,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -25,16 +26,22 @@ import cn.zzmllk.amadeus.updates.ProjectVersion
 import cn.zzmllk.amadeus.updates.UpdatePlan
 import cn.zzmllk.amadeus.updates.UpdateProtocol
 import cn.zzmllk.amadeus.updates.UpdatesViewModel
+import kotlinx.coroutines.flow.first
 
 @Composable
 fun UpdatesScreen(bottomInset: Dp, otherBusy: Boolean, model: UpdatesViewModel = viewModel()) {
+    LaunchedEffect(model) {
+        model.busy.first { !it }
+        model.refreshConnection()
+    }
     val projects by model.items.collectAsState()
     val busy by model.busy.collectAsState()
     val pending by model.pending.collectAsState()
     val message by model.message.collectAsState()
+    val requestId by model.requestId.collectAsState()
     val plan by model.plan.collectAsState()
     val uri = LocalUriHandler.current
-    UpdatesContent(bottomInset, projects, busy, pending, message, plan, !otherBusy,
+    UpdatesContent(bottomInset, projects, busy, pending, message, requestId, plan, !otherBusy,
         model::checkVersions, model::query, model::prepare, model::confirm, model::dismissPlan,
         { runCatching { uri.openUri(it) } })
 }
@@ -43,15 +50,15 @@ fun UpdatesScreen(bottomInset: Dp, otherBusy: Boolean, model: UpdatesViewModel =
 @Composable
 internal fun UpdatesContent(
     bottomInset: Dp, projects: List<ProjectVersion>, busy: Boolean, pending: Boolean,
-    message: String, plan: UpdatePlan?, connectionIdle: Boolean,
+    message: String, requestId: String?, plan: UpdatePlan?, connectionIdle: Boolean,
     onCheck: () -> Unit, onQuery: () -> Unit, onPrepare: (String) -> Unit,
     onConfirm: () -> Unit, onDismiss: () -> Unit, onOpen: (String) -> Unit
 ) {
     val enabled = !busy && connectionIdle
     var expanded by rememberSaveable { mutableStateOf<String?>(null) }
-    var taskDetails by rememberSaveable { mutableStateOf(false) }
+    var taskDetails by rememberSaveable(requestId) { mutableStateOf(false) }
 
-    plan?.let { selected ->
+    plan?.takeIf { UpdateProtocol.canUpgrade(it.project) }?.let { selected ->
         AlertDialog(
             onDismissRequest = onDismiss,
             icon = { Icon(Icons.Rounded.SystemUpdate, null, tint = GoogleBlue) },
@@ -102,19 +109,18 @@ internal fun UpdatesContent(
                 }
                 HorizontalDivider(color = Hairline)
                 Spacer(Modifier.height(12.dp))
-                val visibleMessage = message.substringBefore("\n任务/备份编号：")
                 SelectionContainer {
                     Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                        Text(visibleMessage.substringBefore('\n'), style = MaterialTheme.typography.bodyMedium, color = Ink)
-                        if ('\n' in visibleMessage) Text(visibleMessage.substringAfter('\n'), style = MaterialTheme.typography.bodyMedium, color = MutedInk)
+                        Text(message.substringBefore('\n'), style = MaterialTheme.typography.bodyMedium, color = Ink)
+                        if ('\n' in message) Text(message.substringAfter('\n'), style = MaterialTheme.typography.bodyMedium, color = MutedInk)
                     }
                 }
-                if (message.contains("\n任务/备份编号：")) {
+                if (requestId != null) {
                     TextButton(onClick = { taskDetails = !taskDetails }) {
                         Text(if (taskDetails) "收起任务编号" else "查看任务编号")
                     }
                     if (taskDetails) SelectionContainer {
-                        Text(message.substringAfter("\n任务/备份编号："), style = MaterialTheme.typography.bodySmall, color = MutedInk)
+                        Text(requestId, style = MaterialTheme.typography.bodySmall, color = MutedInk)
                     }
                 }
                 if (pending) {
@@ -133,7 +139,6 @@ internal fun UpdatesContent(
                         "mihomo" -> Icons.Rounded.Speed
                         "nginx" -> Icons.Rounded.Language
                         "cliproxyapi" -> Icons.Rounded.Api
-                        "zako" -> Icons.Rounded.Security
                         else -> Icons.Rounded.Memory
                     })
                     Spacer(Modifier.width(14.dp))
@@ -143,7 +148,6 @@ internal fun UpdatesContent(
                             "mihomo" -> "代理与网络"
                             "nginx" -> "网站与 API 入口"
                             "cliproxyapi" -> "反代 API 服务"
-                            "zako" -> "破甲 API 容器"
                             else -> "机器人平台"
                         }, color = MutedInk, style = MaterialTheme.typography.bodyMedium)
                     }
@@ -166,8 +170,9 @@ internal fun UpdatesContent(
                     }
                 }
                 Spacer(Modifier.height(12.dp))
-                if (project.id == "astrbot") {
-                    Text("核心升级使用既有维护流程。", color = MutedInk, style = MaterialTheme.typography.bodySmall)
+                if (!UpdateProtocol.canUpgrade(project.id)) {
+                    Text(if (project.id == "astrbot") "核心升级使用既有维护流程。" else "当前组件不支持此项目升级，可展开查看官方来源。",
+                        color = MutedInk, style = MaterialTheme.typography.bodySmall)
                 } else {
                     FilledTonalButton(onClick = { onPrepare(project.id) }, enabled = enabled && !pending,
                         modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
@@ -192,7 +197,7 @@ internal fun UpdatesContent(
                     TextButton(onClick = { onOpen(project.url) }) {
                         Text("打开官方发布页")
                         Spacer(Modifier.width(6.dp))
-                        Icon(Icons.Rounded.OpenInNew, null, modifier = Modifier.size(16.dp))
+                        Icon(Icons.AutoMirrored.Rounded.OpenInNew, null, modifier = Modifier.size(16.dp))
                     }
                 }
             }

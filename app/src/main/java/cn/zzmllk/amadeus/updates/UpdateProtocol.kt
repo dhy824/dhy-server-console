@@ -15,11 +15,32 @@ data class UpdatePlan(val project: String, val target: String, val installed: St
     val requestId: String, val hash: String, val expires: Long, val raw: String, val identity: String)
 
 object UpdateProtocol {
+    private val installable = setOf("mihomo", "nginx", "cliproxyapi")
+    private val legacyPreflightReasons = setOf(
+        "maintenance_busy", "plan_expired", "plan_or_baseline_changed",
+        "major_version_requires_compatibility_review", "no_newer_stable_version", "no_upgrade_in_cached_apt_index"
+    )
+    private val uncertainReasons = setOf(
+        "request_id_conflict", "check_failed", "launch_state_unknown_query_same_request",
+        "operation_failed_check_receipt_and_service", "worker_status_unavailable",
+        "worker_not_active_check_service_and_backup", "upgrade_failed_rolled_back", "rollback_requires_attention"
+    )
+    private val reasonPattern = Regex("[a-z][a-z0-9_]{0,95}")
+    private val targetPattern = Regex("[A-Za-z0-9.+:~_-]{1,100}")
+
+    private fun expiry(plan: JSONObject): Long = when (val raw = plan.opt("expires")) {
+        is Long -> raw
+        is Int -> raw.toLong()
+        else -> error("升级计划缺少有效的过期时间。")
+    }
+
+    fun canUpgrade(project: String) = project in installable
+    fun canCheckRelease(project: String) = canUpgrade(project) || project == "astrbot"
+
     fun catalog() = listOf(
         ProjectVersion("mihomo", "Mihomo", "MetaCubeX/mihomo"),
         ProjectVersion("nginx", "Nginx", "nginx/nginx"),
         ProjectVersion("cliproxyapi", "CLIProxyAPI", "router-for-me/CLIProxyAPI"),
-        ProjectVersion("zako", "Zako", "mizaawa/ZakoProxyCLI"),
         ProjectVersion("astrbot", "AstrBot", "AstrBotDevs/AstrBot")
     )
 
@@ -69,37 +90,144 @@ object UpdateProtocol {
     }
 
     fun plan(reply: JSONObject, project: String, identity: String, now: Long): UpdatePlan {
-        check(project in setOf("mihomo", "nginx", "cliproxyapi", "zako")) { "此项目仅支持查看。" }
+        check(canUpgrade(project)) { "此项目仅支持查看。" }
         check(reply.optString("status") == "planned") { describe(reply) }
         val plan = reply.getJSONObject("plan")
-        check(plan.getString("project") == project) { "计划项目不匹配。" }
-        val id = plan.getString("request_id")
-        val hash = plan.getString("plan_hash")
+        check(plan.opt("project") == project) { "计划项目不匹配。" }
+        val id = plan.opt("request_id") as? String ?: error("计划标识或目标无效。")
+        val hash = plan.opt("plan_hash") as? String ?: error("计划标识或目标无效。")
         check(Regex("[0-9a-f]{32}").matches(id) && Regex("[0-9a-f]{64}").matches(hash)) { "计划标识无效。" }
-        val expires = plan.getLong("expires")
+        val expires = expiry(plan)
         check(expires > now && expires <= now + 301) { "计划已过期或手机时间不准确。" }
-        val target = plan.getString("target")
-        check(Regex("[A-Za-z0-9.+:~_-]{1,100}").matches(target)) { "计划目标无效。" }
+        val target = plan.opt("target") as? String ?: error("计划标识或目标无效。")
+        check(targetPattern.matches(target)) { "计划目标无效。" }
         val baseline = plan.getJSONObject("baseline")
         val installed = if (project == "nginx") baseline.getJSONObject("packages").getString("nginx") else baseline.getString("version")
         return UpdatePlan(project, target, installed, id, hash, expires, plan.toString(), identity)
     }
 
     fun confirm(plan: UpdatePlan, identity: String, now: Long) {
+        check(canUpgrade(plan.project)) { "此项目仅支持查看。" }
+        check(Regex("[0-9a-f]{32}").matches(plan.requestId) && Regex("[0-9a-f]{64}").matches(plan.hash) &&
+            targetPattern.matches(plan.target)) { "计划标识或目标无效。" }
         check(plan.identity == identity) { "连接、主机信任或私钥已变化，请重新准备计划。" }
-        check(now < plan.expires) { "计划已过期，请重新准备。" }
+        check(plan.expires > now && plan.expires <= now + 301) { "计划已过期或手机时间不准确，请重新准备。" }
+        val raw = UpdateJson.parse(plan.raw)
+        check(raw.opt("project") == plan.project && raw.opt("request_id") == plan.requestId &&
+            raw.opt("plan_hash") == plan.hash && raw.opt("target") == plan.target &&
+            expiry(raw) == plan.expires) { "待提交计划与已确认内容不匹配，请重新准备。" }
     }
 
-    // Only a matching terminal receipt permits another submission. Unknown outcomes stay blocked.
-    fun resolved(reply: JSONObject, requestId: String): Boolean =
-        reply.optString("request_id") == requestId && reply.optString("status") in setOf("succeeded", "rolled_back", "refused") &&
-            !(reply.optString("status") == "refused" && reply.opt("production_change_started") == true)
+    // Historical receipts lack target. A contradictory local refusal can only
+    // be checked again with the original identifiers, never treated as closed.
+    internal fun readReceipt(record: JSONObject): JSONObject {
+        fun field(key: String, pattern: Regex) = (record.opt(key) as? String)?.matches(pattern) == true
+        check(field("request_id", Regex("[0-9a-f]{32}")) && field("identity", Regex("[0-9a-f]{64}")) &&
+            field("plan_hash", Regex("[0-9a-f]{64}")) && record.opt("resolved") is Boolean &&
+            (!record.has("project") || field("project", Regex("[a-z][a-z0-9_]{0,63}"))) &&
+            (!record.has("target") || field("target", targetPattern)))
+        if ((record.has("before_enqueue") || record.has("reason")) && localRefusal(record) == null) {
+            val pending = JSONObject().put("resolved", false)
+            for (key in listOf("request_id", "identity", "plan_hash", "project", "target")) {
+                if (record.has(key)) pending.put(key, record.getString(key))
+            }
+            return pending
+        }
+        return record
+    }
+
+    // A durable, bound five-field refusal also survives a dropped execute response.
+    // The older two-field wrapper is meaningful only on direct execute.
+    private fun refusedBeforeEnqueue(reply: JSONObject, id: String, hash: String, directExecute: Boolean): String? {
+        if (reply.opt("status") != "refused") return null
+        val reason = reply.opt("reason") as? String ?: return null
+        if (!reasonPattern.matches(reason) || reason in uncertainReasons) return null
+        if (directExecute && reply.length() == 2 && reason in legacyPreflightReasons) return reason
+        if (reply.length() != 5 || reply.opt("before_enqueue") != true ||
+            reply.opt("request_id") != id || reply.opt("plan_hash") != hash) return null
+        return reason
+    }
+
+    fun updatedReceipt(saved: JSONObject, reply: JSONObject, directExecute: Boolean): JSONObject {
+        val id = saved.getString("request_id")
+        val hash = saved.getString("plan_hash")
+        check(!reply.has("request_id") || reply.opt("request_id") == id) { "响应任务编号不匹配，请查询原任务。" }
+        check(!reply.has("plan_hash") || reply.opt("plan_hash") == hash) { "响应计划摘要不匹配，请由维护端核对原任务。" }
+        check((!reply.has("project") || (saved.has("project") && reply.opt("project") == saved.opt("project"))) &&
+            (!reply.has("backup_id") || reply.opt("backup_id") == id) &&
+            (!reply.has("target") || ((reply.opt("target") as? String)?.matches(targetPattern) == true &&
+                (!saved.has("target") || reply.opt("target") == saved.opt("target"))))) {
+            "项目、备份编号或目标版本不匹配，请核对原任务。"
+        }
+        val next = JSONObject(saved.toString())
+        if (localRefusal(saved) != null) return next
+        val refused = refusedBeforeEnqueue(reply, id, hash, directExecute)
+        if (refused != null) {
+            return next.put("resolved", true).put("before_enqueue", true).put("reason", refused)
+        }
+        return next.put("resolved", terminal(saved, reply))
+    }
+
+    fun localRefusal(saved: JSONObject): String? {
+        if (saved.opt("before_enqueue") != true || saved.opt("resolved") != true) return null
+        val localFields = setOf("request_id", "identity", "plan_hash", "project", "target", "resolved", "before_enqueue", "reason")
+        if (saved.keys().asSequence().any { it !in localFields }) return null
+        val reason = saved.opt("reason") as? String ?: return null
+        if (!reasonPattern.matches(reason) || reason in uncertainReasons) return null
+        val detail = describe(JSONObject().put("status", "refused").put("reason", reason))
+        return "升级前检查未通过，任务未进入执行队列。\n$detail\n本次请求编号：${saved.getString("request_id")}"
+    }
+
+    private fun terminal(saved: JSONObject, reply: JSONObject): Boolean {
+        if (reply.has("before_enqueue") || reply.opt("request_id") != saved.getString("request_id") ||
+            reply.opt("plan_hash") != saved.getString("plan_hash")) return false
+        fun optional(key: String, value: Any) = !reply.has(key) || reply.opt(key) == value
+        val reason = reply.opt("reason") as? String
+        val stage = reply.opt("health_stage")
+        if (reply.has("health_stage") && stage !is String) return false
+        return when (reply.opt("status")) {
+            "succeeded" -> (!saved.has("target") || reply.opt("target") == saved.opt("target")) &&
+                optional("reason", "") && optional("health_complete", true) &&
+                optional("production_change_started", true) && optional("rollback_verified", false) &&
+                stage != "rollback_startup"
+            // The helper may restore its baseline after a failed candidate copy,
+            // before it could create the production-change marker.
+            "rolled_back" -> reply.opt("rollback_verified") == true &&
+                (!reply.has("production_change_started") || reply.opt("production_change_started") is Boolean) &&
+                optional("health_complete", true) &&
+                optional("reason", "upgrade_failed_rolled_back") && stage != "candidate_startup"
+            "refused" -> reason != null && reasonPattern.matches(reason) && reason !in uncertainReasons &&
+                reply.opt("production_change_started") == false && optional("rollback_verified", false) &&
+                optional("health_complete", false) && stage != "rollback_startup"
+            else -> false
+        }
+    }
+
+    internal fun receiptMessage(next: JSONObject, reply: JSONObject): String {
+        localRefusal(next)?.let { return it }
+        if (next.opt("resolved") == true) return describe(reply)
+        val same = reply.opt("request_id") == next.getString("request_id")
+        val status = reply.opt("status")
+        if (same && !reply.has("before_enqueue")) {
+            if (status == "not_found" && reply.length() == 2) return describe(reply)
+            if (reply.opt("plan_hash") == next.getString("plan_hash")) {
+                if ((status == "queued" || status == "running") && !reply.has("reason")) return describe(reply)
+                if (status == "needs_attention" && reply.opt("reason") == "rollback_requires_attention")
+                    return describe(reply)
+                if ((status == "refused" || status == "needs_attention") &&
+                    reply.opt("reason") == "operation_failed_check_receipt_and_service")
+                    return describe(reply) + "\n请由维护端核对原任务，勿重复提交。"
+            }
+            if (status == "needs_attention") return "需要维护检查，请按原编号核对服务和备份，勿重复提交。"
+        }
+        return "原任务状态尚未核实。请按原编号查询，仍无法核实请联系维护端，勿重复提交。"
+    }
 
     fun impact(project: String): String = when (project) {
         "mihomo" -> "会短暂重启代理服务。校验官方发行包 SHA-256，备份程序与配置，测试候选配置及代理连通性；失败尝试恢复旧程序。"
         "nginx" -> "会短暂重启网站/API 入口。沿用当前 APT 索引和软件源，先保存原版本包与配置，再安装、执行 nginx -t 和 HTTP 检查；失败尝试恢复原包。索引未刷新不代表没有安全更新。"
-        "zako" -> "会短暂停止并重建 Zako 容器。校验官方 Release 与 GHCR 镜像，备份 Compose、数据卷和管理员配置；保留 127.0.0.1:1990、CPA 上游、Key 与订阅数据，失败尝试恢复原镜像和数据卷。"
-        else -> "会短暂重启 API 服务。校验官方包 SHA-256，备份程序、配置及服务定义，仅替换程序；校验 API 与 Nginx 入口，失败尝试恢复旧程序。OAuth 数据原位保留；跨主版本需要单独兼容性评审。"
+        "cliproxyapi" -> "会短暂重启 API 服务。校验官方包 SHA-256，备份程序、配置及服务定义，仅替换程序；校验 API 与 Nginx 入口，失败尝试恢复旧程序。OAuth 数据原位保留；跨主版本需要单独兼容性评审。"
+        else -> error("此项目仅支持查看。")
     }
 
     fun describe(reply: JSONObject): String {
@@ -123,6 +251,9 @@ object UpdateProtocol {
             "no_upgrade_in_cached_apt_index" -> "当前 APT 索引没有更高版本；索引尚未刷新。"
             "no_newer_stable_version" -> "当前没有更新的稳定版本。"
             "maintenance_busy" -> "已有维护任务正在执行。"
+            "service_not_active" -> "目标服务未运行，请先核对服务状态。"
+            "unsupported_project" -> "服务器更新组件不支持这个项目。"
+            "request_id_conflict" -> "任务编号冲突，请由维护端核对原任务。"
             "plan_expired" -> "计划已过期，请重新准备。"
             "plan_or_baseline_changed", "baseline_changed" -> "目标版本或服务器状态已变化，请重新准备。"
             "official_asset_digest_required" -> "发行包缺少官方 SHA-256，需要人工核验。"

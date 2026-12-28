@@ -32,12 +32,33 @@ import kotlinx.coroutines.flow.asStateFlow
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 
+internal enum class ConsoleRoute(val action: String, val console: ProfileConsole? = null) {
+    API("cn.zzmllk.amadeus.START_API"),
+    ASTRBOT("cn.zzmllk.amadeus.START_ASTRBOT"),
+    CPA("cn.zzmllk.amadeus.START_CPA", ProfileConsole.CPA),
+    SEARXNG("cn.zzmllk.amadeus.START_SEARXNG", ProfileConsole.SEARXNG),
+    SEARXNG_CONFIG("cn.zzmllk.amadeus.START_SEARXNG_CONFIG", ProfileConsole.SEARXNG_CONFIG);
+
+    companion object {
+        fun forProfile(console: ProfileConsole): ConsoleRoute = entries.single { it.console == console }
+
+        fun resolve(action: String?, selected: Boolean, serverId: String?, profileId: String?): ConsoleRoute? {
+            if (!selected || (serverId != null && serverId.isBlank())) return null
+            val route = entries.firstOrNull { it.action == action } ?: return null
+            return route.takeIf {
+                if (it.console == null) profileId == null
+                else !profileId.isNullOrBlank() && profileId == serverId
+            }
+        }
+    }
+}
+
 data class TunnelState(
     val connecting: Boolean = false,
     val apiActive: Boolean = false,
     val astrBotActive: Boolean = false,
-    val zakoActive: Boolean = false,
-    val zakoLocalPort: Int? = null,
+    val apiLocalPort: Int? = null,
+    val astrBotLocalPort: Int? = null,
     val cpaActive: Boolean = false,
     val cpaLocalPort: Int? = null,
     val cpaProfileId: String? = null,
@@ -49,7 +70,11 @@ data class TunnelState(
     val message: String = "隧道未启动",
     val error: String? = null,
     val requestId: String = ""
-)
+) {
+    internal fun finishedProfileRequest(id: String, profile: String, console: ProfileConsole): Boolean =
+        requestId == id && !connecting &&
+            (error != null || cpaProfileId == profile && cpaActive && profileConsole == console)
+}
 
 object TunnelRuntime {
     private val mutableState = MutableStateFlow(TunnelState())
@@ -72,8 +97,6 @@ class TunnelService : Service() {
     private var sessionLocalHost = "127.0.0.1"
     private var apiForwardPort: Int? = null
     private var astrBotForwardPort: Int? = null
-    private var zakoForwardPort: Int? = null
-    private var zakoForwarder: LocalSshForwarder? = null
     private var cpaSession: Session? = null
     private var cpaConnectionSignature = ""
     private var cpaProfileId: String? = null
@@ -93,23 +116,35 @@ class TunnelService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        val forceReconnect = intent?.getBooleanExtra(EXTRA_FORCE_RECONNECT, false) == true
-        val requestId = intent?.getStringExtra(EXTRA_REQUEST_ID).orEmpty()
-        val serverProfileId = if (intent?.getBooleanExtra(EXTRA_SERVER_PROFILE_SELECTED, false) == true) {
-            intent.getStringExtra(EXTRA_SERVER_PROFILE_ID)
-        } else activeServerStore.current().profileId
         if (destroyed) return START_NOT_STICKY
         when (intent?.action) {
-            ACTION_START_API -> executor.execute { startTunnel(Target.API, forceReconnect, requestId, serverProfileId) }
-            ACTION_START_ASTRBOT -> executor.execute { startTunnel(Target.ASTRBOT, forceReconnect, requestId, serverProfileId) }
-            ACTION_START_ZAKO -> executor.execute { startTunnel(Target.ZAKO, forceReconnect, requestId, serverProfileId) }
-            ACTION_START_CPA, ACTION_START_SEARXNG, ACTION_START_SEARXNG_CONFIG -> executor.execute {
-                val console = profileConsoleForAction(intent.action) ?: return@execute
-                startProfileTunnel(console, intent.getStringExtra(EXTRA_CPA_PROFILE_ID).orEmpty(), requestId, serverProfileId)
-            }
             ACTION_STOP_CPA -> executor.execute { stopCpaTunnel() }
             ACTION_STOP_DEFAULT -> executor.execute { stopDefaultTunnels() }
             ACTION_STOP_ALL -> executor.execute { stopAll("隧道已停止") }
+            else -> {
+                val profileId = intent?.getStringExtra(EXTRA_CPA_PROFILE_ID)
+                val serverId = intent?.getStringExtra(EXTRA_SERVER_PROFILE_ID)
+                val route = ConsoleRoute.resolve(
+                    intent?.action, intent?.getBooleanExtra(EXTRA_SERVER_PROFILE_SELECTED, false) == true,
+                    serverId, profileId
+                )
+                if (route == null || intent == null) {
+                    // A restored intent must never start another service by default.
+                    // Do not interrupt a valid tunnel that is already running.
+                    executor.execute { if (session == null && cpaSession == null) stopSelfResult(startId) }
+                    return START_NOT_STICKY
+                }
+                val force = intent.getBooleanExtra(EXTRA_FORCE_RECONNECT, false)
+                val requestId = intent.getStringExtra(EXTRA_REQUEST_ID).orEmpty()
+                executor.execute {
+                    when (route) {
+                        ConsoleRoute.API -> startTunnel(Target.API, force, requestId, serverId)
+                        ConsoleRoute.ASTRBOT -> startTunnel(Target.ASTRBOT, force, requestId, serverId)
+                        ConsoleRoute.CPA, ConsoleRoute.SEARXNG, ConsoleRoute.SEARXNG_CONFIG ->
+                            startProfileTunnel(checkNotNull(route.console), checkNotNull(profileId), requestId, serverId)
+                    }
+                }
+            }
         }
         return START_NOT_STICKY
     }
@@ -127,26 +162,19 @@ class TunnelService : Service() {
         super.onDestroy()
     }
 
-    private fun startTunnel(target: Target, forceReconnect: Boolean = false, requestId: String = "", profileId: String? = activeServerStore.current().profileId) {
+    private fun startTunnel(target: Target, forceReconnect: Boolean, requestId: String, profileId: String?) {
         if (destroyed) return
-        if (target == Target.ZAKO) {
-            startZakoTunnel(forceReconnect, requestId, profileId)
-            return
-        }
         val previous = TunnelRuntime.state.value
-        val restoreApi = previous.apiActive || apiForwardPort != null || target == Target.API
-        val restoreAstrBot = previous.astrBotActive || astrBotForwardPort != null || target == Target.ASTRBOT
-        val restoreZako = previous.zakoActive || zakoForwardPort != null || target == Target.ZAKO
+        val selected = requestServer(previous, profileId, requestId) ?: return
+        val sameServer = sessionServerProfileId == profileId
+        val restoreApi = target == Target.API || sameServer && (previous.apiActive || apiForwardPort != null)
+        val restoreAstrBot = target == Target.ASTRBOT || sameServer && (previous.astrBotActive || astrBotForwardPort != null)
         publish(previous.copy(connecting = true, error = null, requestId = requestId, message = "正在建立 SSH 安全通道……"))
         var phase = "检查连接配置"
         try {
-            val selected = activeServerStore.current().also {
-                check(it.profileId == profileId) { "当前服务器已切换，请重新打开页面。" }
-            }
             val service = when (target) {
                 Target.API -> ServerService.API
                 Target.ASTRBOT -> ServerService.ASTRBOT
-                Target.ZAKO -> ServerService.ZAKO
             }
             check(selected.supports(service)) { "当前服务器未配置${service.displayName}。" }
             val config = selected.config
@@ -155,7 +183,9 @@ class TunnelService : Service() {
             val signature = connectionIdentity(config, selected.keyRevision)
             phase = "检查已有通道"
             val reuse = !forceReconnect && session?.isConnected == true && signature == connectionSignature &&
-                sessionServerProfileId == profileId && activePagesReady(sessionLocalHost)
+                sameServer && (apiForwardPort == null || selected.supports(ServerService.API)) &&
+                (astrBotForwardPort == null || selected.supports(ServerService.ASTRBOT)) &&
+                activePagesReady(sessionLocalHost)
             if (!reuse) {
                 disconnectSession()
                 phase = "读取手机中的 SSH 私钥"
@@ -172,27 +202,24 @@ class TunnelService : Service() {
             }
             val connected = session ?: error("SSH 会话未建立。")
             phase = "建立本地转发"
-            if (restoreApi && apiForwardPort == null) {
+            if (restoreApi && selected.supports(ServerService.API) && apiForwardPort == null) {
                 connected.setPortForwardingL(selected.localHost, config.apiLocalPort, "127.0.0.1", 8317)
                 apiForwardPort = config.apiLocalPort
             }
-            if (restoreAstrBot && astrBotForwardPort == null) {
+            if (restoreAstrBot && selected.supports(ServerService.ASTRBOT) && astrBotForwardPort == null) {
                 connected.setPortForwardingL(selected.localHost, config.astrBotLocalPort, "127.0.0.1", 6185)
                 astrBotForwardPort = config.astrBotLocalPort
             }
-            if (restoreZako && zakoForwardPort == null) {
-                check(config.apiLocalPort != ZAKO_LOCAL_PORT && config.astrBotLocalPort != ZAKO_LOCAL_PORT) { "Zako 本地端口与其他通道设置冲突。" }
-                connected.setPortForwardingL(selected.localHost, ZAKO_LOCAL_PORT, "127.0.0.1", 1990)
-                zakoForwardPort = ZAKO_LOCAL_PORT
-            }
             phase = "检查目标页面"
-            if (target != Target.ZAKO) check(waitForActivePages(selected.localHost)) { "目标页面未响应。" }
+            check(waitForActivePages(selected.localHost)) { "目标页面未响应。" }
             val state = TunnelState(
                 requestId = requestId,
                 connecting = false,
                 apiActive = apiForwardPort != null,
                 astrBotActive = astrBotForwardPort != null,
-                zakoActive = zakoForwardPort != null,
+                apiLocalPort = apiForwardPort,
+                astrBotLocalPort = astrBotForwardPort,
+                profileConsole = activeProfileConsole,
                 cpaActive = cpaForwarder?.isOpen == true,
                 cpaLocalPort = cpaForwarder?.localPort,
                 cpaProfileId = cpaProfileId,
@@ -202,8 +229,7 @@ class TunnelService : Service() {
                 activeServerLocalHost = selected.localHost,
                 message = listOfNotNull(
                     "API".takeIf { apiForwardPort != null },
-                    "AstrBot".takeIf { astrBotForwardPort != null },
-                    "Zako".takeIf { zakoForwardPort != null }
+                    "AstrBot".takeIf { astrBotForwardPort != null }
                 ).joinToString("、") + " 通道运行中"
             )
             publish(state)
@@ -219,88 +245,8 @@ class TunnelService : Service() {
                 connecting = false,
                 apiActive = false,
                 astrBotActive = false,
-                zakoActive = false,
-                zakoLocalPort = null,
-                error = message,
-                message = "连接失败：$message",
-                requestId = requestId
-            ))
-        }
-    }
-
-    private fun startZakoTunnel(forceReconnect: Boolean, requestId: String, profileId: String? = activeServerStore.current().profileId) {
-        if (destroyed) return
-        val previous = TunnelRuntime.state.value
-        publish(previous.copy(connecting = true, error = null, requestId = requestId, message = "正在建立 Zako SSH 转发……"))
-        var phase = "检查连接配置"
-        try {
-            val selected = activeServerStore.current().also {
-                check(it.profileId == profileId) { "当前服务器已切换，请重新打开页面。" }
-            }
-            val config = selected.config
-            check(selected.hasKey) { "尚未为当前服务器配置 SSH 私钥。" }
-            check(config.hasTrustedHost) { "尚未信任服务器主机密钥，请先在设置中测试连接。" }
-            val signature = connectionIdentity(config, selected.keyRevision)
-            check(selected.supports(ServerService.ZAKO)) { "当前服务器未配置 Zako。" }
-            val canReuse = !forceReconnect && session?.isConnected == true && signature == connectionSignature &&
-                sessionServerProfileId == profileId &&
-                zakoForwarder?.isOpen == true &&
-                zakoForwardPort?.let { tunnelHttpReady(it, "/", ZAKO_PROBE_TIMEOUT_MS, selected.localHost) } == true
-            if (!canReuse) {
-                disconnectSession()
-                phase = "读取手机中的 SSH 私钥"
-                val privateKey = activeServerStore.readKey(selected)
-                phase = "SSH 身份验证与主机校验"
-                val created = try { SshEngine.connect(config, privateKey) } finally { privateKey.fill(0) }
-                synchronized(sessionLock) {
-                    if (destroyed) { created.disconnect(); return }
-                    session = created
-                    connectionSignature = signature
-                    sessionServerProfileId = profileId
-                    sessionLocalHost = selected.localHost
-                }
-            }
-            phase = "建立 Zako 本地转发"
-            val connected = session ?: error("SSH 会话未建立。")
-            if (zakoForwarder == null) {
-                zakoForwarder = LocalSshForwarder(connected, selected.localHost, 1990)
-                zakoForwardPort = zakoForwarder?.localPort
-            }
-            val localPort = zakoForwardPort ?: error("Zako 本地转发未返回端口。")
-            phase = "检查 Zako 本地转发"
-            check(waitForZakoPage(localPort, selected.localHost)) {
-                zakoForwarder?.lastErrorType?.let { "Zako SSH 直连通道失败（$it）。" }
-                    ?: "Zako 本地转发已建立，但网页未响应。"
-            }
-            publish(TunnelState(
-                requestId = requestId,
-                apiActive = apiForwardPort != null,
-                astrBotActive = astrBotForwardPort != null,
-                zakoActive = true,
-                zakoLocalPort = localPort,
-                cpaActive = cpaForwarder?.isOpen == true,
-                cpaLocalPort = cpaForwarder?.localPort,
-                cpaProfileId = cpaProfileId,
-                cpaLocalHost = cpaForwarder?.localHost ?: cpaProfileId?.let(cpaProfileStore::find)?.localHost,
-                activeServerId = profileId,
-                activeServerName = selected.name,
-                activeServerLocalHost = selected.localHost,
-                message = "Zako SSH 转发已建立"
-            ))
-        } catch (error: Exception) {
-            disconnectSession()
-            if (destroyed) return
-            val message = when (error.message) {
-                "尚未导入 SSH 私钥。", "尚未信任服务器主机密钥，请先在设置中测试连接。",
-                "Zako 本地转发已建立，但网页未响应。" -> error.message!!
-                else -> error.message?.takeIf { it.startsWith("Zako SSH 直连通道失败（") } ?: tunnelFailure(error, phase)
-            }
-            publish(previous.copy(
-                connecting = false,
-                apiActive = false,
-                astrBotActive = false,
-                zakoActive = false,
-                zakoLocalPort = null,
+                apiLocalPort = null,
+                astrBotLocalPort = null,
                 error = message,
                 message = "连接失败：$message",
                 requestId = requestId
@@ -311,13 +257,11 @@ class TunnelService : Service() {
     private fun startProfileTunnel(console: ProfileConsole, profileId: String, requestId: String, serverProfileId: String?) {
         if (destroyed) return
         val previous = TunnelRuntime.state.value
+        val selected = requestServer(previous, serverProfileId, requestId) ?: return
         publish(previous.copy(connecting = true, error = null, requestId = requestId, message = "正在建立 ${console.title}的 SSH 转发……"))
         var phase = "检查服务器档案"
-        var selected = activeServerStore.current()
         try {
             val profile = cpaProfileStore.find(profileId) ?: error("所选服务器档案不存在。")
-            selected = activeServerStore.current()
-            check(selected.profileId == serverProfileId) { "当前服务器已切换，请重新打开页面。" }
             check(selected.profileId == profileId && selected.supports(console.service)) { "当前服务器未配置此入口，请在设置中切换服务器。" }
             check(selected.hasKey) { "尚未为此服务器配置 SSH 私钥。" }
             check(profile.hasTrustedHost) { "请先测试此档案并确认服务器主机指纹。" }
@@ -362,6 +306,7 @@ class TunnelService : Service() {
             check(activeServerStore.current() == selected) { "当前服务器或私钥已变化，请重新打开网页。" }
             publish(previous.copy(
                 requestId = requestId,
+                error = null,
                 connecting = false,
                 cpaActive = true,
                 cpaLocalPort = forwarder.localPort,
@@ -399,6 +344,15 @@ class TunnelService : Service() {
         }
     }
 
+    // A queued request can outlive its selection. Reject it before touching the live session.
+    private fun requestServer(previous: TunnelState, profileId: String?, requestId: String): ActiveServerConnection? {
+        val selected = try { activeServerStore.current() } catch (_: Exception) { null }
+        if (selected != null && selected.profileId == profileId) return selected
+        val reason = "当前服务器已切换或档案不可用，请重新打开页面。"
+        publish(previous.copy(connecting = false, requestId = requestId, error = reason, message = reason))
+        return null
+    }
+
     private fun stopCpaTunnel() {
         disconnectCpaSession()
         val previous = TunnelRuntime.state.value
@@ -412,7 +366,7 @@ class TunnelService : Service() {
             error = null,
             message = "服务器网页通道已停止"
         ))
-        if (!previous.apiActive && !previous.astrBotActive && !previous.zakoActive) {
+        if (!previous.apiActive && !previous.astrBotActive) {
             stopForeground(STOP_FOREGROUND_REMOVE)
             stopSelf()
         }
@@ -425,8 +379,8 @@ class TunnelService : Service() {
             connecting = false,
             apiActive = false,
             astrBotActive = false,
-            zakoActive = false,
-            zakoLocalPort = null,
+            apiLocalPort = null,
+            astrBotLocalPort = null,
             error = null,
             message = "默认 SSH 通道已停止"
         ))
@@ -457,8 +411,6 @@ class TunnelService : Service() {
     }
 
     private fun disconnectSession() = synchronized(sessionLock) {
-        try { zakoForwarder?.close() } catch (_: Exception) { }
-        zakoForwarder = null
         try { session?.disconnect() } catch (_: Exception) { }
         session = null
         connectionSignature = ""
@@ -466,7 +418,6 @@ class TunnelService : Service() {
         sessionLocalHost = "127.0.0.1"
         apiForwardPort = null
         astrBotForwardPort = null
-        zakoForwardPort = null
     }
 
     private fun disconnectCpaSession() {
@@ -508,8 +459,8 @@ class TunnelService : Service() {
         publish(previous.copy(
             apiActive = session?.isConnected == true && apiForwardPort != null,
             astrBotActive = session?.isConnected == true && astrBotForwardPort != null,
-            zakoActive = session?.isConnected == true && zakoForwardPort != null,
-            zakoLocalPort = zakoForwardPort,
+            apiLocalPort = apiForwardPort,
+            astrBotLocalPort = astrBotForwardPort,
             cpaActive = cpaSession?.isConnected == true && cpaForwarder?.isOpen == true,
             cpaLocalPort = cpaForwarder?.localPort,
             cpaLocalHost = cpaForwarder?.localHost ?: cpaProfileId?.let { runCatching { activeServerStore.forProfile(it).localHost }.getOrNull() },
@@ -531,14 +482,6 @@ class TunnelService : Service() {
         repeat(3) { attempt ->
             if (activePagesReady(localHost)) return true
             if (attempt < 2) Thread.sleep(750)
-        }
-        return false
-    }
-
-    private fun waitForZakoPage(port: Int, localHost: String): Boolean {
-        repeat(ZAKO_PROBE_ATTEMPTS) { attempt ->
-            if (tunnelHttpReady(port, "/", ZAKO_PROBE_TIMEOUT_MS, localHost)) return true
-            if (attempt + 1 < ZAKO_PROBE_ATTEMPTS) Thread.sleep(ZAKO_PROBE_INTERVAL_MS)
         }
         return false
     }
@@ -589,29 +532,9 @@ class TunnelService : Service() {
         getSystemService(NotificationManager::class.java).notify(NOTIFICATION_ID, notification(content))
     }
 
-    private enum class Target { API, ASTRBOT, ZAKO }
+    private enum class Target { API, ASTRBOT }
 
     companion object {
-        const val ACTION_START_API = "cn.zzmllk.amadeus.START_API"
-        const val ACTION_START_ASTRBOT = "cn.zzmllk.amadeus.START_ASTRBOT"
-        const val ZAKO_LOCAL_PORT = 11990
-        const val ACTION_START_ZAKO = "cn.zzmllk.amadeus.START_ZAKO"
-        const val ACTION_START_CPA = "cn.zzmllk.amadeus.START_CPA"
-        const val ACTION_START_SEARXNG = "cn.zzmllk.amadeus.START_SEARXNG"
-        const val ACTION_START_SEARXNG_CONFIG = "cn.zzmllk.amadeus.START_SEARXNG_CONFIG"
-
-        fun actionForProfileConsole(console: ProfileConsole): String = when (console) {
-            ProfileConsole.CPA -> ACTION_START_CPA
-            ProfileConsole.SEARXNG -> ACTION_START_SEARXNG
-            ProfileConsole.SEARXNG_CONFIG -> ACTION_START_SEARXNG_CONFIG
-        }
-
-        fun profileConsoleForAction(action: String?): ProfileConsole? = when (action) {
-            ACTION_START_CPA -> ProfileConsole.CPA
-            ACTION_START_SEARXNG -> ProfileConsole.SEARXNG
-            ACTION_START_SEARXNG_CONFIG -> ProfileConsole.SEARXNG_CONFIG
-            else -> null
-        }
         const val ACTION_STOP_CPA = "cn.zzmllk.amadeus.STOP_CPA"
         const val ACTION_STOP_DEFAULT = "cn.zzmllk.amadeus.STOP_DEFAULT"
         const val ACTION_STOP_ALL = "cn.zzmllk.amadeus.STOP_ALL"
@@ -620,9 +543,6 @@ class TunnelService : Service() {
         const val EXTRA_CPA_PROFILE_ID = "cpa_profile_id"
         const val EXTRA_SERVER_PROFILE_SELECTED = "server_profile_selected"
         const val EXTRA_SERVER_PROFILE_ID = "server_profile_id"
-        private const val ZAKO_PROBE_TIMEOUT_MS = 1_500
-        private const val ZAKO_PROBE_INTERVAL_MS = 250L
-        private const val ZAKO_PROBE_ATTEMPTS = 8
         private const val PROFILE_PROBE_TIMEOUT_MS = 6_000
         private const val CHANNEL_ID = "amadeus_tunnels"
         private const val NOTIFICATION_ID = 8317

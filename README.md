@@ -1,4 +1,18 @@
-# Android 1.4.35 甲骨文网页探测修复
+# Android 1.4.36
+
+[下载 APK](https://github.com/dhy824/dhy-server-console/releases/download/v1.4.36/dhy-server-console-1.4.36.apk) · [发行说明和校验文件](https://github.com/dhy824/dhy-server-console/releases/tag/v1.4.36) · [使用说明](使用说明.md)
+
+版本码 51。支持 Android 8.0 及以上版本。从 1.4.35 升级时可直接覆盖安装，保留已有的档案、密钥和主机信任记录。公开包的默认服务器地址为空。若系统提示签名冲突，请先核对包的来源，不要卸载旧应用或清除数据。
+
+## 这次改了什么
+
+- **网页与通道**。返回网页、用系统浏览器打开或重试连接时，先检查当前服务器和隧道。旧档案排队的请求不能打开新档案的页面，也不会关闭新连接。若切换中提示页面已失效，请从总览重新进入。
+- **项目更新**。提交后断线可按原任务编号查询。收到不完整、重复或无法核实的结果时，应用会保留待核任务，避免重复升级。确认执行结果后再提交新任务。详见[项目更新](#项目更新)。
+- **服务入口**。移除已退役的网关、专用转发和项目卡片。只包含已退役入口的旧档案会提示“未配置可用服务”，已有配置仍保留。早期使用默认 CPA 服务的档案继续按原规则读取。
+
+[发行材料的验证步骤](#手动发布)涵盖源码、签名、包内容和发布附件。手机覆盖安装和真实网页交互仍待实机确认。
+
+## Android 1.4.35 甲骨文网页探测修复（历史版本）
 
 甲骨文 CPA 和 SearXNG 的隧道探测等待时间从 1.5 秒延长至 6 秒。档案回环地址没有收到 HTTP 响应时，改用手机的 `127.0.0.1`。打开网页和后续健康检查使用实际通过探测的地址。
 
@@ -66,7 +80,7 @@ CPA 优先请求管理页的第一个字节。支持 Range 的服务返回有效
 
 # 2026-11-18 Android 全局服务器选择 1.4.22（已发布）
 
-版本 `1.4.22` / `versionCode 37` 将设置中的“阿里云 / 甲骨文”选择作为全 app 活动服务器。阿里云沿用已有连接与私钥；甲骨文档案独立保存 SSH 私钥、主机指纹和 CPA 配置。选择甲骨文时目前只显示 CPA 控制台；API、AstrBot、Zako、订阅、测速、审核和更新入口先隐藏，待相应服务器能力配置后再增加。终端当前也仅用于阿里云。
+版本 `1.4.22` / `versionCode 37` 将设置中的“阿里云 / 甲骨文”选择作为全 app 活动服务器。阿里云沿用已有连接与私钥；甲骨文档案独立保存 SSH 私钥、主机指纹和 CPA 配置。选择甲骨文时目前只显示 CPA 控制台；API、AstrBot、订阅、测速、审核和更新入口先隐藏，待相应服务器能力配置后再增加。终端当前也仅用于阿里云。
 
 切换目标会停止既有隧道。CPA、SSH 隧道、主机指纹测试、终端、订阅、审核与更新请求均读取活动服务器快照；密钥按活动档案单独读取，并在连接请求后清零。GitHub Release `v1.4.22` 已由 Actions `44319761428` 发布，提交 `d4ba7e66bdb8c2630edbaba6332470d4b2856f97`。Release/Lint/43 项 JVM 测试、Public 空默认地址和与 `v1.4.21` 的签名连续性通过；APK SHA-256 为 `e6c86982166f0be34559a3adcc3ed79df8879c4c93d8b4f34d5e501de18cdfeb`。Release Lint 有 4 条 AndroidX 依赖更新提示，本版未升级依赖。真机交互尚未验收；未更改服务器、DNS 或公网入口。
 
@@ -82,7 +96,7 @@ CPA 优先请求管理页的第一个字节。支持 Range 的服务返回有效
 
 源码版本1.4.20/versionCode35已正式发布为[GitHub Release v1.4.20](https://github.com/dhy824/dhy-server-console/releases/tag/v1.4.20)。新增独立 CPA 服务器档案选择器，每个档案使用单独加密的 SSH 私钥、独立固定的主机指纹和不可复用的本机回环来源；只转发所选服务器的回环 8317，固定插件路径返回 HTTP 200 后才打开。默认 SSH 连接、服务器配置、DNS 和公网入口保持不变。GitHub Actions `44236871591` 成功，Release、Lint、36项JVM测试、空默认地址与原签名连续性通过；APK SHA-256 为 `70b49ba79177b0118388de61df0a48d218b0abf4999778a051bd96da4630228f`。Android 真机和目标服务器连接仍待用户验收。
 
-# 2026-11-12 Zako 动态本地转发修复与首页审核入口 1.4.17（已正式发布）
+# 2026-11-12 首页审核入口 1.4.17（已正式发布）
 
 # 2026-10-22 审核中心自动刷新适配 1.4.7（已正式发布）
 
@@ -140,7 +154,9 @@ Release/Lint和15项JVM测试通过，公开空host/非调试/原签名连续性
 
 ## 唯一源码与目录
 
-本目录是唯一编辑源；opensource/amadeus-android-server-console 由 export-public-source.py 白名单导出，不能两处手工改。opensource/amadeus-console-release-123 是冻结的 1.2.3 历史快照。1.4.2已正式发布：[APK与附件](https://github.com/dhy824/dhy-server-console/releases/tag/v1.4.2)，本批已验证手机393dp、320dp/1.5倍字体和800dp平板实际Compose布局；Release/Lint/12项JVM及空host/非调试/签名连续性通过。真机安装与连接交互未测。此前 1.4.0 已于 2026-10-06 通过 GitHub Actions 发布：[正式 APK 与附件](https://github.com/dhy824/dhy-server-console/releases/tag/v1.4.0)。旧 v1.3.0 保留。真机安装及交互仍待验收。
+以经核实的公开 Git 提交为准。本候选只含该提交的公开源码及修复，未包含历史发行包。请在独立分支审阅差异并保留仓库已有的 `dist/`。工作区旧副本及历史快照不能直接覆盖公开仓库。
+
+1.4.2已正式发布：[APK与附件](https://github.com/dhy824/dhy-server-console/releases/tag/v1.4.2)，本批已验证手机393dp、320dp/1.5倍字体和800dp平板实际Compose布局；Release/Lint/12项JVM及空host/非调试/签名连续性通过。真机安装与连接交互未测。此前 1.4.0 已于 2026-10-06 通过 GitHub Actions 发布：[正式 APK 与附件](https://github.com/dhy824/dhy-server-console/releases/tag/v1.4.0)。旧 v1.3.0 保留。真机安装及交互仍待验收。
 
 | 入口 | 职责 |
 | --- | --- |
@@ -149,7 +165,7 @@ Release/Lint和15项JVM测试通过，公开空host/非调试/原签名连续性
 | ssh/ConnectionIdentity.kt | 主机、端口、用户名、信任与私钥版本决定复用 |
 | ssh/BoundedOutput.kt / SshEngine.kt | 有界输出、单调时钟超时、取消与超限失败 |
 | service/TunnelService.kt | 单线程连接管理、请求回执、五秒存活/配置检查 |
-| updates/UpdateProtocol.kt / UpdatesViewModel.kt / ui/UpdatesScreen.kt | 项目版本、逐项升级确认、原任务回执恢复 |
+| updates/UpdateJson.kt / UpdateProtocol.kt / UpdateRecovery.kt / UpdatesViewModel.kt / ui/UpdatesScreen.kt | 项目版本、更新响应校验、逐项升级确认、原任务回执恢复 |
 | AppViewModel.kt | 用户动作与请求回执关联；更改设置时停止旧连接 |
 | Test-Apk.ps1 | APK 本体包名/版本/公开默认值/签名验收 |
 | Build-State.ps1 | 构建/发布共用互斥、配置与环境恢复、临时目录及盘符归属校验 |
@@ -157,20 +173,26 @@ Release/Lint和15项JVM测试通过，公开空host/非调试/原签名连续性
 
 隧道关闭后不会残留“运行中”状态；断开后提示重新打开，不做无界重连。持续输出不会不断积累内存；订阅 JSON 超限报错，不返回截断内容伪装成成功。修改连接相关代码，应连同 app/src/test 中的契约测试维护。
 
-## 项目更新（1.4.1）
+## 项目更新
 
-“更新”页提供 Mihomo、Nginx、CLIProxyAPI、Zako、AstrBot 的已安装版本、GitHub 版本与发布说明。先在“设置”导入管理员 SSH 私钥并核对主机指纹，再点“检查所有项目”。来源固定为 MetaCubeX/mihomo、nginx/nginx、router-for-me/CLIProxyAPI、mizaawa/ZakoProxyCLI、AstrBotDevs/AstrBot；GitHub 由服务器访问，失败显示未核验，可打开官方发布页，不沿用旧检查结果。
+“更新”页查询 Mihomo、Nginx、CLIProxyAPI、AstrBot。先在“设置”导入管理员 SSH 私钥并核对主机指纹，再点“检查所有项目”。来源固定为 MetaCubeX/mihomo、nginx/nginx、router-for-me/CLIProxyAPI、AstrBotDevs/AstrBot；GitHub 由服务器访问，失败显示未核验，可打开官方发布页，不沿用旧检查结果。
 
 服务器前提是已由维护端审阅安装 `/usr/local/lib/server-toolbox/project_updates.py`，客户端固定执行 `/usr/bin/python3 -B /usr/local/lib/server-toolbox/project_updates.py`，通过标准输入发送 JSON。此应用不自动安装服务器组件；组件不可用时检查/准备失败。服务端策略唯一源码位于运维工作区 `个人服务器工具箱/server/project_updates.py`，手机仅实现既有 release、inspect、plan、execute、result 契约。`assets/update_probe.py` 是工具箱同名只读探针的发行快照；更新探针时从唯一源同步并核验一致，不在手机另写升级策略。
 
-Mihomo、Nginx、CLIProxyAPI、Zako 按 inspect → plan → 用户确认 → execute → result 执行；确认对话框列明实际版本、影响、备份编号和回退方式。计划限时 5 分钟，绑定连接、固定主机密钥及私钥修订；服务器重新核对程序、配置、服务和目标版本。确认只消费一次，提交前将任务编号、计划摘要和连接指纹原子写入应用私有 no-backup 目录。退出/断网不会自动重发或取消服务器任务；重开应用恢复编号，点“查询上次升级结果”。没有批量升级或自动更新。
+Mihomo、Nginx、CLIProxyAPI 按 inspect → plan → 用户确认 → execute → result 执行；确认对话框列明实际版本、影响、备份编号和回退方式。计划限时 5 分钟，绑定连接、固定主机密钥及私钥修订；服务器重新核对程序、配置、服务和目标版本。确认只消费一次，提交前将编号、项目、目标版本、计划摘要和连接指纹写入应用私有 no-backup 目录。先写历史再写最近任务，各文件分别原子写入并读回核对。退出/断网不会自动重发或取消服务器任务；重开应用恢复编号，点“查询上次升级结果”。没有批量升级或自动更新。
 
 - Mihomo：官方包摘要、候选配置、备份、代理与控制器健康检查，失败尝试恢复旧程序。
 - Nginx：GitHub 最近 100 个标签仅作参考，可能含 mainline；安装走原 APT 源和当前索引，不刷新索引，不切软件源，先保存原版本包与配置，再安装并做 nginx/HTTP 验收，失败尝试恢复。
 - CLIProxyAPI：同主版本升级才允许准备计划，跨主版本需单独兼容性评审；只替换程序，OAuth 数据原位保留。
 - AstrBot：仅检查；带 beta 等标记的版本明确显示预览，核心升级继续走既有维护流程。
 
-结果为 queued/running/not_found/needs_attention 或响应不可核验时，阻止新升级，继续查询同一编号。not_found 不证明请求从未到达：联系维护端核对原编号及服务状态，不清应用数据绕过门禁。回执损坏或连接不符也拒绝新提交；恢复原连接/原回执后再查。回执只保存标识，不保存私钥、配置正文或完整计划。更换手机不会迁移 no-backup 回执，必须先在原设备或维护端核对未完成任务。
+当 `execute` 或 `result` 仅返回 `status=refused`、原 `request_id`、原 `plan_hash`、`reason` 和布尔值 `before_enqueue=true`，且原因无矛盾时，手机保存“任务未进入执行队列”的结论。以后再查会展示本地结论。旧组件仅兼容直接提交时原有六种明确的两字段拒绝，查询时不能用无编号响应解除等待。手机不会为服务端补造编号。
+
+已入队的终态必须匹配原任务编号和计划摘要。新记录核对成功回执中的目标版本，历史记录可以缺目标。回退须有布尔值 `rollback_verified=true`，通用异常继续待核。本机最近记录缺失时，可按唯一待核历史的原编号查询，多份待核或同号绑定冲突时暂停提交。同一进程中的页面共享回执写入保护。晚到的结果不得覆盖新任务，已结案查号不写回。“查看任务编号”可独立选择和复制编号，版本检查与网络异常不会改写已保存的编号。
+
+项目更新助手的响应、本机回执和待提交计划只接受单个完整的 JSON 对象。每层对象按解码后的字段名查重，同一对象内重复字段即使取值相同也会被拒绝。不同对象可以使用同名字段，字段可以同值。允许标准 JSON 空白，最多嵌套 64 层对象或数组。若提交或查询响应格式异常，保留原编号及待核状态。若本机回执格式异常，暂停新提交并保留原文件，交由维护端核实。回退沿用原签名和更高版本码，保留此项格式校验与全部回执。
+
+`queued`、`running`、`not_found`、`needs_attention`、编号冲突及不可核验回执均会阻止新提交。请继续查询原编号，长期无结果时交由维护端核对服务与备份。保留原连接、应用数据与回执。更换设备前先核对未完成任务。回执只保存任务与连接标识、项目、已确认的目标版本、处理状态及必要的拒绝原因码，不保存私钥、配置正文或完整计划。
 
 服务器 helper 1.0.1 提供阶段、下载字节与生产修改标记：大包 60 秒读取、900 秒总预算，网络失败最多回退已有 Mihomo 回环代理一次，仍校验官方 HTTPS 来源、大小与 SHA-256。Android 不另写下载策略或安装 helper。1.4.1 只在回执明确为 production_change_started=false 时说明服务器程序未改动；未知状态继续查询，矛盾回执不解锁新升级。旧 helper 没有这些字段时显示已有状态，不推断已回退。CLIProxyAPI 跨主版本在版本卡上直接提示需兼容性评审；AstrBot 保持仅查看。
 
@@ -199,21 +221,22 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File tests/Test-Build-State.p
 
 Release 只能使用已有 .signing 中的一对签名文件。缺少任一个立即失败，**不会自动生成新签名**。恢复时从用户已有备份找回原文件；不得为“修构建”换钥。验收与工作区 release-public/v1.2.3 原正式包比较签名连续性。公开贡献者无签名时只构建 Debug，不能冒充正式发布。
 
-## 公开源码与本地正式产物
+## 公开源码校验
 
-工作区根目录执行：
+在源码根目录执行 `python -B tests/verify_public_source.py --version 1.4.36`。Git 工作树按全部已跟踪文件核验，源码归档按实际目录核验。两种方式都排除历史 `dist/` 和清单本身。清单逐项绑定路径和 SHA-256，缺项、多项、重复键、非普通文件、摘要不符或版本不符都会失败。Git 工作树在提交前要先审阅并精确暂存新增文件。请勿把个人配置、私钥、签名材料或构建缓存放入公开目录。
 
-~~~powershell
-python -X utf8 Amadeus安卓端/export-public-source.py
-python -X utf8 Amadeus安卓端/export-public-source.py --check
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File release-public-apk.ps1
-~~~
+运维工作区旧导出工具仅供经审阅的独立源码副本使用。其 `--check --trusted-release <已核验的 verification-X.Y.Z.json>` 会核对相邻 `SHA256SUMS-X.Y.Z.txt` 与版本下限。没有可信记录时只允许检查，不能产生通过结论。出现旧版本、目标独有文件或未登记文件时先人工复核，禁止镜像删除。不得在旧副本上运行正式打包脚本来发布本候选。
 
-已有刚构建的 Release 可用 -UseExistingBuild，但仍必须通过 APK 本体验收。公开发布写入新的 release-public/v版本/，包含 APK、SHA256SUMS、验收 JSON 和许可证。既有版本目录拒绝覆盖；没有自动上传。源码导出仅复制登记的代码/资源/许可证/说明，不带 .signing、toolchain、默认个人配置、local.properties 或生成产物，修改前副本保存在 output/source-export-backups。
+## 手动发布
 
-验收读取 APK 中的所有 default_host 值，而非旁边生成的 XML；校验签名、包名、版本和非调试标志通过后才晋升正式目录。构建输入与验收结果应随该次实施报告留档。
+将历史工作流原样保留在 `release-history/workflows/`，仅 `.github/workflows/publish-android.yml` 处于可触发位置。普通推送不会发布。正式操作须另行审阅和授权。
 
-### GitHub 发行
+1. 核实远端最新正式版本、标签、版本码及签名连续性。先核对源码清单，再按原签名和 Public 模式生成正式 APK。核验空默认主机、包名、非调试标志、签名、Release Lint、单测和真机升级。工作流不会构建、签名或代替人工验收。
+2. 在保留上版校验记录的基础上准备新版本的 `dist/chunks-X.Y.Z/part-00.b64` 起连续分片、`licenses-and-notices-X.Y.Z.zip`、`release-notes-X.Y.Z.md`、`verification-X.Y.Z.json` 及 `SHA256SUMS-X.Y.Z.txt`。使用上版校验记录字段，签名比对基准为最新版本。补入本次源码校验输出的 `publicSourceFiles` 与 `sourceManifestSha256`。校验文本分别列出 APK、许可证包和验收 JSON 的实际摘要。
+3. 从 `main` 手动运行工作流，输入与源码相同的数字版本（不带 v）。默认只核对源码。先仅勾选 `verify_package` 校验发行物及版本递增，取得本次发布授权后再勾选 `publish`。分支、同名标签、已有草稿、基线变化或校验失败都会阻止相应发布步骤。
+4. 正式发布先建草稿，上传并重新下载四件附件，逐字节比对后才发布。若中断，请人工核对标签、草稿和附件，禁止覆盖重发。发布后再次独立核对标签提交及下载摘要。保留旧版附件和原签名。设备需回退时使用旧功能源码和更高版本码的同签名新包，不卸载或清除数据。若需回退流程，保留手动触发限制，避免重新启用历史自动发布。
+
+### 历史发行记录
 
 历史 GitHub 公开版本1.4.2 / versionCode17于2026-10-13经用户明确授权发布，Actions38421804663及实际APK/附件下载摘要通过。白名单源码与release-public/v1.4.2已验收产物复制到公开仓库dist，codex/android-updates-v1.4.2触发publish-release-v1.4.2.yml；发布提交7a22395ccf925d65002d804c1964c79a878db34b，APK SHA-256为9db1a5c73fce2438e238a9b36b31c2f83b0f0091e0b2314e602f4867ab27f247。原v1.4.1保留。已有同名 Release 时拒绝覆盖，失败先检查草稿和运行记录，不强推、不替换已公开附件。源码/签名备份与旧 v1.4.0 保留。推送前仍按工作区要求确认本次具体公开内容。
 
